@@ -5,6 +5,8 @@ const sessions = require("../../src/services/authSessionService");
 const original = sessions.resolveSession;
 sessions.resolveSession = async (token) => token === "tracing"
     ? { profile: { id: "reader", permissions: ["tracing:app"] } }
+    : token === "todo" ? { profile: { id: "reader", permissions: ["tracing:app", "module:todo-list"] } }
+    : token === "board" ? { profile: { id: "reader", permissions: ["tracing:app", "module:task-board"] } }
     : token === "monitoring" ? { profile: { id: "reader", permissions: ["monitoring:app"] } } : null;
 const { createTaskTracingRouter } = require("../../src/routes/taskTracingRoutes");
 test.after(() => { sessions.resolveSession = original; });
@@ -29,9 +31,11 @@ test("task history requires tracing, audits access and filters actions for each 
                     async get() {
                         calls.push(["query", filters]);
                         if (failIndex) throw Object.assign(new Error("query requires an index"), { code: 9 });
-                        return { docs: [{ id: "event", data: () => ({
+                        return { docs: [{ id: field === "taskId" ? "related" : field === "sourceTaskId" ? "source" : "event", data: () => ({
                             action: filters[1][2][0], actorId: "actor", targetId: "private-id",
-                            occurredAt: "2026-01-01T00:00:00.000Z", private: "not returned"
+                            occurredAt: field === "taskId" ? "2026-03-01T00:00:00.000Z"
+                                : field === "sourceTaskId" ? "2026-02-01T00:00:00.000Z" : "2026-01-01T00:00:00.000Z",
+                            private: "not returned"
                         }) }] };
                     }
                 };
@@ -39,8 +43,11 @@ test("task history requires tracing, audits access and filters actions for each 
         };
     } };
     const app = express();
-    app.use("/api/tracing/tasks", createTaskTracingRouter({ getDatabase: () => db }));
-    app.use((_error, _req, res, _next) => res.status(500).end());
+    let allowed = true;
+    app.use("/api/tracing/tasks", createTaskTracingRouter({ getDatabase: () => db, getTodoItemAccess: async () => {
+        if (!allowed) throw Object.assign(new Error("not found"), { statusCode: 404 });
+    } }));
+    app.use((error, _req, res, _next) => res.status(error.statusCode || 500).end());
     const server = app.listen(0);
     await new Promise((resolve) => server.once("listening", resolve));
     const base = `http://127.0.0.1:${server.address().port}/api/tracing/tasks`;
@@ -67,6 +74,25 @@ test("task history requires tracing, audits access and filters actions for each 
             const actions = calls[1][1][1][2];
             assert.ok(actions.every((action) => action.startsWith(module === "board" ? "task_board.task." : "todo.item.")));
             assert.ok(!actions.some((action) => /comment|attachment|child|reminder/.test(action)));
+            if (module === "todo") {
+                assert.deepEqual(calls[2][1][0], ["taskId", "==", "private-id"]);
+                const relatedActions = calls[2][1][1][2];
+                for (const prefix of ["todo.child.", "todo.comment.", "todo.attachment.", "todo.reminder."]) {
+                    assert.ok(relatedActions.some((action) => action.startsWith(prefix)));
+                }
+                assert.deepEqual(calls[3][1][0], ["sourceTaskId", "==", "private-id"]);
+                assert.deepEqual(calls[3][1][1][2], ["todo.item.duplicated"]);
+                assert.equal(body.events.length, 3);
+                assert.deepEqual(body.events.map((event) => event.eventId), ["related", "source", "event"]);
+            } else {
+                assert.deepEqual(calls[2][1][0], ["taskId", "==", "private-id"]);
+                assert.deepEqual(calls[2][1][1][2], [
+                    "task_board.comment.created", "task_board.comment.updated", "task_board.comment.deleted",
+                    "task_board.attachment.created", "task_board.attachment.deleted"
+                ]);
+                assert.deepEqual(body.events.map((event) => event.eventId), ["related", "event"]);
+                assert.equal(calls.length, 3);
+            }
         }
         calls.length = 0;
         failAudit = true;
@@ -75,5 +101,23 @@ test("task history requires tracing, audits access and filters actions for each 
         failAudit = false;
         failIndex = true;
         assert.equal((await fetch(`${base}/todo/private-id/history`, options("tracing"))).status, 503);
+        failIndex = false;
+        const previous = process.env.MODULE_PERMISSIONS_ENABLED;
+        process.env.MODULE_PERMISSIONS_ENABLED = "true";
+        try {
+            calls.length = 0;
+            assert.equal((await fetch(`${base}/todo/private-id/history`, options("tracing"))).status, 403);
+            assert.equal((await fetch(`${base}/todo/private-id/history`, options("board"))).status, 403);
+            allowed = false;
+            assert.equal((await fetch(`${base}/todo/private-id/history`, options("todo"))).status, 404);
+            assert.equal(calls.length, 0);
+            assert.equal((await fetch(`${base}/board/deleted-task/history`, options("board"))).status, 200);
+            allowed = true;
+            assert.equal((await fetch(`${base}/todo/private-id/history`, options("todo"))).status, 200);
+            assert.equal((await fetch(`${base}/board/private-id/history`, options("board"))).status, 200);
+        } finally {
+            if (previous === undefined) delete process.env.MODULE_PERMISSIONS_ENABLED;
+            else process.env.MODULE_PERMISSIONS_ENABLED = previous;
+        }
     } finally { await new Promise((resolve) => server.close(resolve)); }
 });

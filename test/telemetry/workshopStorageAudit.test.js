@@ -31,7 +31,7 @@ function service(db) {
     });
 }
 
-test("workshop audited changes commit with sanitized events and preserve unrelated data", async () => {
+test("workshop audited changes commit with bounded field details and preserve unrelated data", async () => {
     const db = fakeDatabase({ unrelated: { kept: true }, workshopStorage: {
         shelves: { parent: { name: "private-name" } }
     } });
@@ -47,7 +47,51 @@ test("workshop audited changes commit with sanitized events and preserve unrelat
         "workshop.levels.created", "workshop.levels.updated", "workshop.levels.deleted"
     ]);
     assert.ok(events.every((event) => event.actorId === "actor" && event.targetId === "created-id"));
-    assert.doesNotMatch(JSON.stringify(events), /secret|changed|private-name/);
+    assert.deepEqual(JSON.parse(events[0].changesAfter), { name: "secret", shelfId: "parent", width: 10, depth: 10 });
+    assert.deepEqual(JSON.parse(events[1].changesBefore), { name: "secret" });
+    assert.deepEqual(JSON.parse(events[1].changesAfter), { name: "changed" });
+    assert.equal(JSON.parse(events[2].changesAfter), null);
+    assert.doesNotMatch(JSON.stringify(events), /private-name/);
+    assert.ok(events.every((event) => ["development", "test", "production"].includes(event.auditEnvironment)));
+});
+
+test("workshop audit excludes arbitrary fields and raw image locations", async () => {
+    const db = fakeDatabase({ workshopStorage: { compartments: { slot: {} } } });
+    const api = service(db);
+    await api.create("materials", {
+        name: "Material", compartmentId: "slot", category: "Other",
+        imageUrl: "private-url", imagePath: "private-path", unexpected: "private-data"
+    }, "actor");
+    const [event] = Object.values(db.data.auditOutbox);
+    assert.deepEqual(JSON.parse(event.changesAfter), {
+        name: "Material", compartmentId: "slot", category: "Other", hasImage: true
+    });
+    assert.doesNotMatch(JSON.stringify(event), /private-url|private-path|private-data/);
+});
+
+test("each workshop entity supports audited creation, update and deletion; image updates are distinct", async () => {
+    const db = fakeDatabase({ workshopStorage: {} });
+    const api = service(db);
+    const entries = [
+        ["shelves", { name: "Shelf" }],
+        ["levels", { name: "Level", shelfId: "created-id" }],
+        ["organizers", { name: "Organizer", levelId: "created-id", columns: 2 }],
+        ["compartments", { name: "Slot", organizerId: "created-id", row: 1, column: 1 }],
+        ["materials", { name: "Material", compartmentId: "created-id", category: "Other" }]
+    ];
+    for (const [collection, payload] of entries) {
+        await api.create(collection, payload, "actor");
+        await api.updateEntity(collection, "created-id", { name: `${payload.name} changed` }, "actor");
+    }
+    await api.updateEntity("materials", "created-id", { imagePath: "path", imageUrl: "url" }, "actor", "image.updated");
+    for (const [collection] of entries.reverse()) await api.deleteEntity(collection, "created-id", "actor");
+    const actions = Object.values(db.data.auditOutbox).map((event) => event.action);
+    for (const collection of ["shelves", "levels", "organizers", "compartments", "materials"]) {
+        for (const operation of ["created", "updated", "deleted"]) {
+            assert.ok(actions.includes(`workshop.${collection}.${operation}`));
+        }
+    }
+    assert.ok(actions.includes("workshop.materials.image.updated"));
 });
 
 test("workshop audited mutations enforce parent and layout invariants inside transaction", async () => {

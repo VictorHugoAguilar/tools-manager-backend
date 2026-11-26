@@ -11,6 +11,46 @@ const { findEvents, parseEventFilters, serializeEvent } = require("../telemetry/
 const { auditWorker } = require("../audit/outboxWorker");
 const { activeUserWindowMinutes, countActiveUsers } = require("../telemetry/activeUsers");
 const { HISTORY_ACTIONS } = require("../audit/historyActions");
+const { auditEnvironment } = require("../audit/workshopDetails");
+const { findHistory, parseHistoryQuery } = require("../audit/workshopHistory");
+
+function identityAuditDetails(event) {
+    const details = {};
+    for (const key of ["roleBefore", "roleAfter"]) {
+        if (Object.hasOwn(event, key)) {
+            if (typeof event[key] !== "string") throw new Error("Detalle de auditoría de rol no válido.");
+            details[key] = event[key];
+        }
+    }
+    for (const key of ["activeBefore", "activeAfter"]) {
+        if (Object.hasOwn(event, key)) {
+            if (typeof event[key] !== "boolean") throw new Error("Detalle de auditoría de estado no válido.");
+            details[key] = event[key];
+        }
+    }
+    for (const key of ["permissionsBefore", "permissionsAfter"]) {
+        if (Object.hasOwn(event, key)) {
+            if (typeof event[key] !== "string") throw new Error("Detalle de auditoría de permisos no válido.");
+            const permissions = JSON.parse(event[key]);
+            const valid = event.action === "user.permissions.updated"
+                ? permissions && typeof permissions === "object" && !Array.isArray(permissions) &&
+                    Object.values(permissions).every((decision) => decision === "allow" || decision === "deny")
+                : Array.isArray(permissions) && permissions.every((permission) => typeof permission === "string");
+            if (!valid) throw new Error("Detalle de auditoría de permisos no válido.");
+            details[key] = permissions;
+        }
+    }
+    return details;
+}
+
+function canViewAuditPermissions(details, permissions) {
+    return ["permissionsBefore", "permissionsAfter"].every((key) => {
+        const values = details[key];
+        if (!values) return true;
+        const ids = Array.isArray(values) ? values : Object.keys(values);
+        return ids.every((id) => permissions.includes(id));
+    });
+}
 
 function parseMetricsFilters(query) {
     const invalid = () => Object.assign(new Error("Los filtros de métricas no son válidos."), { statusCode: 400 });
@@ -270,15 +310,26 @@ function createMonitoringRouter(options = {}) {
 
     router.get("/storage-history/:scope", async (req, res, next) => {
         const scope = req.params.scope;
-        if (!["workshop", "boxes"].includes(scope) || Object.keys(req.query).length) {
+        if (!["workshop", "boxes"].includes(scope) || (scope === "boxes" && Object.keys(req.query).length)) {
             return res.status(400).json({ message: "La consulta de historial no es válida." });
         }
         try {
+            const filters = scope === "workshop"
+                ? { ...parseHistoryQuery(req.query), currentEnvironment: auditEnvironment() } : null;
             const db = getDatabase();
             await db.collection("auditEvents").doc(randomUUID()).create({
                 schemaVersion: 1, action: "monitoring.storage-history.accessed",
                 actorId: req.authUser.id, occurredAt: Timestamp.now()
             });
+            if (scope === "workshop") {
+                const query = db.collection("auditEvents").where("auditScope", "==", scope);
+                const includeDetails = req.authUser.permissions?.includes("app:access") &&
+                    (process.env.MODULE_PERMISSIONS_ENABLED !== "true" ||
+                        req.authUser.permissions?.includes("module:workshop-storage"));
+                const history = await findHistory(db, query, filters, (event) => event.auditScope === scope, includeDetails);
+                res.set("Cache-Control", "no-store");
+                return res.json({ ...history, detailsRestricted: !includeDetails });
+            }
             const snapshot = await db.collection("auditEvents")
                 .where("auditScope", "==", scope).orderBy("occurredAt", "desc").limit(25).get();
             const events = snapshot.docs.map((doc) => {
@@ -307,18 +358,27 @@ function createMonitoringRouter(options = {}) {
                 actorId: req.authUser.id, scope, occurredAt: Timestamp.now()
             });
             const actions = HISTORY_ACTIONS[scope];
+            const canViewIdentityDetails = scope === "identity" &&
+                ["users:manage", "roles:manage"].every((permission) => req.authUser.permissions?.includes(permission));
+            let detailsRestricted = scope === "identity" && !canViewIdentityDetails;
             const batches = [];
             for (let i = 0; i < actions.length; i += 30) batches.push(actions.slice(i, i + 30));
             const snapshots = await Promise.all(batches.map((batch) => db.collection("auditEvents")
                 .where("action", "in", batch).orderBy("occurredAt", "desc").limit(25).get()));
             const events = snapshots.flatMap((snapshot) => snapshot.docs.map((doc) => {
                 const event = doc.data();
+                const details = canViewIdentityDetails ? identityAuditDetails(event) : undefined;
+                const maySeeDetails = details && canViewAuditPermissions(details, req.authUser.permissions);
+                if (details && !maySeeDetails) detailsRestricted = true;
                 return { eventId: doc.id, action: event.action, actorId: event.actorId,
-                    targetId: event.targetId, occurredAt: event.occurredAt };
+                    targetId: event.targetId, occurredAt: event.occurredAt,
+                    ...(scope === "identity" && event.result === "success" ? { result: event.result } : {}),
+                    ...(maySeeDetails ? { details } : {}) };
             })).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || b.eventId.localeCompare(a.eventId))
                 .slice(0, 25);
             res.set("Cache-Control", "no-store");
-            return res.json({ events, limit: 25 });
+            return res.json({ events, limit: 25,
+                ...(scope === "identity" ? { detailsRestricted } : {}) });
         } catch (error) {
             return next(error);
         }

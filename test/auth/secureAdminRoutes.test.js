@@ -10,7 +10,7 @@ async function serverFor(enabled) {
     const writes = [
         "create", "update", "updateRole", "updateStatus", "resetPassword",
         "uploadAvatar", "delete", "updatePermissions", "createRole", "updateRoleProfile",
-        "deactivateRole", "getUserExceptions", "updateUserExceptions"
+        "deactivateRole", "activateRole", "deleteRole", "getUserExceptions", "updateUserExceptions"
     ];
     const handlers = (mode) => Object.fromEntries(writes.map((name) =>
         [name, (_req, res) => res.json({ mode, name })]
@@ -78,6 +78,7 @@ test("module administration requires both flags and CSRF on writes", async (t) =
     for (const [method, route, name] of [
         ["POST", "/roles", "createRole"], ["PATCH", "/roles/r", "updateRoleProfile"],
         ["POST", "/roles/r/deactivate", "deactivateRole"],
+        ["POST", "/roles/r/activate", "activateRole"], ["DELETE", "/roles/r", "deleteRole"],
         ["GET", "/users/u/permissions", "getUserExceptions"],
         ["PATCH", "/users/u/permissions", "updateUserExceptions"]
     ]) {
@@ -87,5 +88,8 @@ test("module administration requires both flags and CSRF on writes", async (t) =
         process.env.MODULE_PERMISSIONS_ENABLED = "false";
         assert.equal((await fetch(base + route, { method, headers: { "x-csrf-token": "valid" } })).status, 404);
         process.env.MODULE_PERMISSIONS_ENABLED = "true";
+        process.env.SECURE_ADMIN_ENABLED = "false";
+        assert.equal((await fetch(base + route, { method, headers: { "x-csrf-token": "valid" } })).status, 404);
+        process.env.SECURE_ADMIN_ENABLED = "true";
     }
 });

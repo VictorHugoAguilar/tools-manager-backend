@@ -142,6 +142,20 @@ test("user audit details survive an idempotent retry to Firestore", async () => 
     assert.equal([...records.values()][0].activeAfter, false);
 });
 
+test("the worker publishes legacy user-created events without role metadata", async () => {
+    const h = harness();
+    await h.service.createProfile("new", input, "user", "private-hash", admin);
+    const records = new Map();
+    const firestore = { collection: () => ({ doc: (id) => ({
+        async create(event) { records.set(id, structuredClone(event)); }
+    }) }) };
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database, getFirestoreDatabase: () => firestore });
+    await worker.flush();
+    assert.equal([...records.values()][0].action, "user.created");
+    assert.equal([...records.values()][0].roleAfter, undefined);
+    assert.equal(Object.keys(h.root.auditOutbox).length, 0);
+});
+
 test("administrative controllers pass the authenticated actor through each user change", async () => {
     const calls = [];
     const profile = { id: "target", roleId: "user", profileImage: "" };

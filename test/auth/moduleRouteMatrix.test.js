@@ -7,10 +7,14 @@ const auth = require("../../src/middleware/authMiddleware");
 
 test("application routes enforce their module and restrict catalog writes", async (t) => {
     const previous = process.env.MODULE_PERMISSIONS_ENABLED;
-    process.env.MODULE_PERMISSIONS_ENABLED = "false";
+    const previousSecure = process.env.SECURE_ADMIN_ENABLED;
+    process.env.MODULE_PERMISSIONS_ENABLED = "true";
+    process.env.SECURE_ADMIN_ENABLED = "true";
     t.after(() => {
         if (previous === undefined) delete process.env.MODULE_PERMISSIONS_ENABLED;
         else process.env.MODULE_PERMISSIONS_ENABLED = previous;
+        if (previousSecure === undefined) delete process.env.SECURE_ADMIN_ENABLED;
+        else process.env.SECURE_ADMIN_ENABLED = previousSecure;
     });
     const fakeRouter = express.Router();
     fakeRouter.use((_req, res) => res.status(204).end());
@@ -42,7 +46,6 @@ test("application routes enforce their module and restrict catalog writes", asyn
     const server = createApp().listen(0);
     await new Promise((resolve) => server.once("listening", resolve));
     t.after(() => new Promise((resolve) => server.close(resolve)));
-    process.env.MODULE_PERMISSIONS_ENABLED = "true";
     const base = `http://127.0.0.1:${server.address().port}`;
     const request = (route, method, permission, csrf = true) => fetch(base + route, {
         method, headers: { "x-permissions": permission, ...(csrf ? { "x-csrf-token": "valid" } : {}) }

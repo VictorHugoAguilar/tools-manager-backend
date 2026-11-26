@@ -34,9 +34,6 @@ function createApp() {
     if (process.env.MODULE_PERMISSIONS_ENABLED === "true" && process.env.SECURE_ADMIN_ENABLED !== "true") {
         throw new Error("MODULE_PERMISSIONS_ENABLED requiere SECURE_ADMIN_ENABLED=true.");
     }
-    if (process.env.MODULE_PERMISSIONS_ENABLED === "true") {
-        throw new Error("La protección por módulos aún no está lista para activarse.");
-    }
     const app = express();
     const allowedOrigins = (process.env.FRONTEND_ORIGINS || "http://localhost:4200")
         .split(",")

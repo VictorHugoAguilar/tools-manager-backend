@@ -38,7 +38,7 @@ const { loadCacheConfig } = require("../../src/cache/cacheConfig");
 function createHarness({ cacheEnabled = true, audit = false } = {}) {
     const store = { shelves: {}, levels: {}, organizers: {}, compartments: {}, materials: {} };
     const reads = { count: 0 };
-    const control = { failWrites: false };
+    const control = { failWrites: false, failParentRead: false, emptyParent: false };
     let counter = 1;
     const snapshot = (value) => ({ val: () => value, exists: () => value !== undefined && value !== null });
     const split = (reference) => reference.path.replace("workshopStorage/", "").split("/");
@@ -46,6 +46,10 @@ function createHarness({ cacheEnabled = true, audit = false } = {}) {
         ref: (_db, dbPath) => ({ path: dbPath }),
         async get(reference) {
             reads.count += 1;
+            if (reference.path === "workshopStorage") {
+                if (control.failParentRead) throw new Error("permission denied");
+                return snapshot(control.emptyParent ? null : structuredClone(store));
+            }
             const [collection, id] = split(reference);
             return snapshot(id ? store[collection][id] : store[collection]);
         },
@@ -83,17 +87,21 @@ async function seedHierarchy(service) {
     return { shelf, level, organizer, compartment, material };
 }
 
-test("findAll reads the five collections once while the snapshot is fresh", async () => {
+test("findAll reads one parent snapshot while the cache is fresh", async () => {
     const { service, reads } = createHarness();
-    await seedHierarchy(service);
+    const { shelf, level, organizer, compartment, material } = await seedHierarchy(service);
     reads.count = 0;
 
     const first = await service.findAll();
     const second = await service.findAll();
 
-    assert.equal(reads.count, 5);
+    assert.equal(reads.count, 1);
     assert.deepEqual(second, first);
     assert.deepEqual(Object.keys(first), ["shelves", "levels", "organizers", "compartments", "materials"]);
+    assert.deepEqual(first, {
+        shelves: [shelf], levels: [level], organizers: [organizer],
+        compartments: [compartment], materials: [material]
+    });
 });
 
 test("searchMaterials reuses the cached snapshot and keeps its result structure", async () => {
@@ -112,6 +120,17 @@ test("searchMaterials reuses the cached snapshot and keeps its result structure"
     assert.deepEqual(Object.keys(byName[0]), ["material", "compartment", "organizer", "level", "shelf"]);
     assert.equal(byShelf[0].shelf.id, shelf.id);
     assert.deepEqual(none, []);
+});
+
+test("a failed parent read is surfaced and retried instead of serving a partial hierarchy", async () => {
+    const { service, control, reads } = createHarness();
+    control.failParentRead = true;
+    await assert.rejects(service.findAll(), /permission denied/);
+    control.failParentRead = false;
+    control.emptyParent = true;
+    const result = await service.findAll();
+    assert.deepEqual(result, { shelves: [], levels: [], organizers: [], compartments: [], materials: [] });
+    assert.equal(reads.count, 2);
 });
 
 test("every write kind invalidates the aggregate snapshot and searches", async () => {
@@ -206,5 +225,5 @@ test("with the cache disabled every findAll reads Firebase", async () => {
     await service.findAll();
     await service.findAll();
 
-    assert.equal(reads.count, 10);
+    assert.equal(reads.count, 2);
 });

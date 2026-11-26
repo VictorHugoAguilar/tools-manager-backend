@@ -7,7 +7,7 @@ const {
 } = require("../../src/audit/businessOutbox");
 const { AuditOutboxWorker } = require("../../src/audit/outboxWorker");
 
-function harness(initial = {}) {
+function harness(initial = {}, attachmentMocks) {
     let root = structuredClone(initial);
     let retry;
     let fail = false;
@@ -70,7 +70,8 @@ function harness(initial = {}) {
     };
     const mocks = {
         "../config/firebaseAdmin": { getAdminDatabase: () => database, getAdminApp: () => ({}) },
-        "../audit/businessOutbox": audit
+        "../audit/businessOutbox": audit,
+        ...(attachmentMocks ? { "./todoListAttachmentService": attachmentMocks } : {})
     };
     const todo = loadModuleWithMocks("../../src/services/todoListService", mocks);
     const drawing = loadModuleWithMocks("../../src/services/drawingService", mocks);
@@ -372,6 +373,108 @@ test("item creation and moves atomically preserve relations, recurrence, activit
         getFirestoreDatabase: () => ({ collection: () => ({ doc: () => ({ create: async (e) => published.push(e) }) }) }) });
     await worker.flush();
     assert.equal(published.length, 4);
+});
+
+test("duplicating and deleting a task commit sanitized events and preserve removed attachments", async () => {
+    const h = harness({
+        authUsers: { owner: { firstName: "Owner" } },
+        todoList: {
+            TodoListItems: { item: { title: "private task", description: "secret", todoListId: "", sectionId: "",
+                createdByUserId: "owner", ownerUserId: "owner", status: "pending", priority: 1,
+                isImportant: false, dueDate: "", dueTime: "", timeZone: "UTC", recurrenceId: "recurrence" } },
+            TodoListRecurrences: { recurrence: { isActive: true } },
+            TodoListItemAttachments: { item: { attachment: { storagePath: "private/storage", fileName: "private-name" } } },
+            TodoListChildItems: { child: { todoListItemId: "item" } },
+            TodoListReminders: { item: { reminder: { userId: "owner" } } },
+            TodoListNotifications: { owner: { reminder: { read: false } } }
+        }
+    });
+    const copy = await h.todo.todoListDuplicateItem("item", "owner");
+    assert.equal(copy.title, "private task (copia)");
+    assert.equal(Object.values(h.root.auditOutbox)[0].action, "todo.item.duplicated");
+    await h.todo.todoListDeleteItem("item", "owner");
+    assert.equal(h.root.todoList.TodoListItems.item, undefined);
+    assert.equal(h.root.todoList.TodoListChildItems.child, undefined);
+    assert.equal(h.root.todoList.TodoListNotifications.owner.reminder, undefined);
+    assert.equal(h.root.todoList.TodoListRecurrences.recurrence.isActive, false);
+    assert.equal(h.root.retainedTodoListAttachments.attachment.path, "private/storage");
+    const events = Object.values(h.root.auditOutbox);
+    assert.deepEqual(events.map((event) => event.action), ["todo.item.duplicated", "todo.item.deleted"]);
+    assert.equal(events[0].sourceTaskId, "item");
+    assert.doesNotMatch(JSON.stringify(events), /private|secret/);
+    const published = [];
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database,
+        getFirestoreDatabase: () => ({ collection: () => ({ doc: () => ({ create: async (event) => published.push(event) }) }) }) });
+    await worker.flush();
+    assert.equal(published[0].sourceTaskId, "item");
+});
+
+test("task deletion and duplication recheck access on transaction retries", async () => {
+    const initial = { todoList: {
+        TodoLists: { project: { ownerUserId: "owner" } },
+        TodoListMembers: { project: { editor: { role: "editor" } } },
+        TodoListItems: { item: { todoListId: "project", title: "task", createdByUserId: "owner" } }
+    } };
+    const deleted = harness(initial);
+    deleted.retry((root) => { root.todoList.TodoListMembers.project.editor.role = "viewer"; });
+    await assert.rejects(deleted.todo.todoListDeleteItem("item", "editor"), { statusCode: 403 });
+    assert.ok(deleted.root.todoList.TodoListItems.item);
+    assert.equal(deleted.root.auditOutbox, undefined);
+    const copied = harness(initial);
+    copied.retry((root) => { delete root.todoList.TodoListItems.item; });
+    await assert.rejects(copied.todo.todoListDuplicateItem("item", "editor"), { statusCode: 404 });
+    assert.equal(copied.root.auditOutbox, undefined);
+});
+
+test("attachment changes atomically audit the task and retain files without exposing contents", async () => {
+    const removed = [];
+    const mocks = {
+        todoListUploadAttachment: async (taskId, _file, userId) => ({
+            id: "attachment", todoListItemId: taskId, uploadedByUserId: userId,
+            storagePath: "private/path", fileName: "private-file"
+        }),
+        todoListDeleteAttachment: async (path) => removed.push(path),
+        todoListGetAttachmentUrl: async () => "private-url"
+    };
+    const h = harness({ todoList: {
+        TodoListItems: { item: { todoListId: "", createdByUserId: "owner" } }
+    } }, mocks);
+    const attachment = await h.todo.todoListAddAttachment("item", {}, "owner");
+    assert.equal(attachment.url, "private-url");
+    await h.todo.todoListDeleteAttachmentById("attachment", "owner");
+    assert.equal(h.root.retainedTodoListAttachments.attachment.path, "private/path");
+    assert.deepEqual(removed, []);
+    const events = Object.values(h.root.auditOutbox);
+    assert.deepEqual(events.map((event) => event.action), ["todo.attachment.created", "todo.attachment.deleted"]);
+    assert.ok(events.every((event) => event.taskId === "item" && event.targetId === "attachment"));
+    assert.doesNotMatch(JSON.stringify(events), /private/);
+    const published = [];
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database,
+        getFirestoreDatabase: () => ({ collection: () => ({ doc: () => ({ create: async (event) => published.push(event) }) }) }) });
+    await worker.flush();
+    assert.equal(published.length, 2);
+});
+
+test("attachment upload keeps the object on an ambiguous transaction failure", async () => {
+    const removed = [];
+    const h = harness({ todoList: {
+        TodoListItems: { item: { todoListId: "", createdByUserId: "owner" } }
+    } }, {
+        todoListUploadAttachment: async () => ({ id: "attachment", storagePath: "path", fileName: "file" }),
+        todoListDeleteAttachment: async (path) => removed.push(path),
+        todoListGetAttachmentUrl: async () => "url"
+    });
+    h.fail();
+    const errorLog = console.error;
+    console.error = () => {};
+    try {
+        await assert.rejects(h.todo.todoListAddAttachment("item", {}, "owner"), /database unavailable/);
+        assert.deepEqual(removed, []);
+        assert.equal(h.root.auditOutbox, undefined);
+        assert.equal(h.root.todoList.TodoListItemAttachments, undefined);
+    } finally {
+        console.error = errorLog;
+    }
 });
 
 test("item edits atomically preserve relations, recurrence, activity and reminder rescheduling", async () => {
@@ -717,6 +820,7 @@ test("child mutations atomically preserve activity and publish sanitized audit e
     const events = Object.values(h.root.auditOutbox);
     assert.deepEqual(events.map((event) => event.action), ["todo.child.created", "todo.child.updated", "todo.child.deleted"]);
     assert.ok(events.every((event) => event.targetId === child.id));
+    assert.ok(events.every((event) => event.taskId === "item"));
     assert.doesNotMatch(JSON.stringify(events), /private|secret/);
     const published = [];
     const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database,
@@ -766,6 +870,7 @@ test("comment changes enforce author and owner permissions and publish sanitized
     const events = Object.values(h.root.auditOutbox);
     assert.deepEqual(events.map((event) => event.action), ["todo.comment.created", "todo.comment.updated", "todo.comment.deleted"]);
     assert.ok(events.every((event) => event.targetId === comment.id));
+    assert.ok(events.every((event) => event.taskId === "item"));
     assert.doesNotMatch(JSON.stringify(events), /private|secret|Ada|Lovelace/);
     const published = [];
     const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database,
@@ -823,6 +928,7 @@ test("reminder changes are atomic, enforce ownership and publish sanitized audit
         "todo.reminder.created", "todo.reminder.updated", "todo.reminder.deleted"
     ]);
     assert.ok(events.every((event) => event.targetId === reminder.id));
+    assert.ok(events.every((event) => event.taskId === "item"));
     assert.doesNotMatch(JSON.stringify(events), /private title|2099|before_1h/);
     const published = [];
     const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database,

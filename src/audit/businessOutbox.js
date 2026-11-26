@@ -1,9 +1,14 @@
 const { randomUUID } = require("node:crypto");
 const { getAdminDatabase } = require("../config/firebaseAdmin");
+const { workshopDetails, auditEnvironment } = require("./workshopDetails");
 
 const MAX_ROOT_BYTES = 8 * 1024 * 1024;
 const TOOL_ACTIONS = new Set([
     "tool.created", "tool.updated", "tool.state.updated", "tool.image.updated", "tool.deleted"
+]);
+const PERMISSION_ACTIONS = new Set([
+    "role.permissions.updated", "role.profile.created", "role.profile.updated", "role.profile.deactivated",
+    "role.profile.activated", "role.profile.deleted", "user.role.updated", "user.permissions.updated"
 ]);
 
 function isToolAuditEnabled() {
@@ -134,7 +139,10 @@ async function transactEntity({ id, actorId, action, change, database, collectio
         else entities[id] = outcome.value;
         if (path.length) parent[path.at(-1)] = entities;
         root.auditOutbox = root.auditOutbox || {};
-        root.auditOutbox[eventId] = { ...event, ...outcome.auditDetails };
+        root.auditOutbox[eventId] = {
+            ...event, ...outcome.auditDetails,
+            ...(PERMISSION_ACTIONS.has(action) ? { result: "success" } : {})
+        };
         if (Buffer.byteLength(JSON.stringify(root), "utf8") > MAX_ROOT_BYTES) {
             transactionError = Object.assign(new Error("La base supera el límite seguro para la auditoría de negocio."), { statusCode: 503 });
             return;
@@ -163,7 +171,11 @@ function transactStorageSettings({ id, actorId, action, change, database = getAd
         "box.shelf-config.updated": []
     };
     if (!Object.hasOwn(paths, action)) throw new Error("Acción de configuración de almacenamiento no válida.");
-    return transactEntity({ id, actorId, action, change, database, collectionPath: paths[action], allowEmptyRoot: false,
+    const wrappedChange = action.startsWith("workshop.") ? (...args) => {
+        const outcome = change(...args);
+        return outcome ? { ...outcome, auditDetails: { ...outcome.auditDetails, auditEnvironment: auditEnvironment() } } : outcome;
+    } : change;
+    return transactEntity({ id, actorId, action, change: wrappedChange, database, collectionPath: paths[action], allowEmptyRoot: false,
         auditScope: action.startsWith("workshop.") ? "workshop" : "boxes" });
 }
 
@@ -173,7 +185,14 @@ function transactWorkshopStorage({ id, actorId, collection, action, change, data
         throw new Error("Acción de auditoría de almacenamiento no válida.");
     }
     return transactEntity({
-        id, actorId, change, database, collectionPath: ["workshopStorage", collection],
+        id, actorId, change: (current, ...args) => {
+            const outcome = change(current, ...args);
+            return outcome && !outcome.unchanged ? {
+                ...outcome,
+                auditDetails: { ...outcome.auditDetails, ...workshopDetails(collection, current, outcome.value),
+                    auditEnvironment: auditEnvironment() }
+            } : outcome;
+        }, database, collectionPath: ["workshopStorage", collection],
         action: `workshop.${collection}.${action}`, allowEmptyRoot: false, auditScope: "workshop"
     });
 }
@@ -217,16 +236,23 @@ function transactTaskBoardCatalog({ targetId, actorId, action, change, database 
     });
 }
 
-function transactTaskBoardTask({ targetId, actorId, action, change, database = getAdminDatabase() }) {
+function transactTaskBoardTask({ targetId, actorId, action, taskId, change, database = getAdminDatabase() }) {
     const actions = [
         "task_board.task.created", "task_board.task.updated", "task_board.task.moved",
         "task_board.task.deleted", "task_board.comment.created", "task_board.comment.updated",
         "task_board.comment.deleted", "task_board.attachment.created", "task_board.attachment.deleted"
     ];
     if (!actions.includes(action)) throw new Error("Acción de auditoría de tarea del tablero no válida.");
+    const related = action.startsWith("task_board.comment.") || action.startsWith("task_board.attachment.");
+    if (related && (typeof taskId !== "string" || !/^[A-Za-z0-9_-]+$/.test(taskId))) {
+        throw new Error("Identificador de tarea de auditoría no válido.");
+    }
     return transactEntity({
         id: "taskBoard", targetId, actorId, action, database, collectionPath: [],
-        allowEmptyRoot: false, change: (board, _entities, root) => change(board || {}, root)
+        allowEmptyRoot: false, change: (board, _entities, root) => {
+            const outcome = change(board || {}, root);
+            return outcome && related ? { ...outcome, auditDetails: { ...outcome.auditDetails, taskId } } : outcome;
+        }
     });
 }
 
@@ -283,17 +309,28 @@ async function transactTodoLabel({ targetId, actorId, action, change, database =
 }
 
 async function transactTodoItem({ targetId, actorId, action, change, database = getAdminDatabase() }) {
-    if (!["todo.item.created", "todo.item.updated", "todo.item.moved", "todo.item.completed", "todo.item.reopened",
+    if (!["todo.item.created", "todo.item.duplicated", "todo.item.deleted", "todo.item.updated", "todo.item.moved", "todo.item.completed", "todo.item.reopened",
         "todo.item.archived", "todo.item.unarchived",
         "todo.item.importance.updated", "todo.item.priority.updated", "todo.item.reordered",
         "todo.child.created", "todo.child.updated", "todo.child.deleted",
         "todo.comment.created", "todo.comment.updated", "todo.comment.deleted",
+        "todo.attachment.created", "todo.attachment.deleted",
         "todo.reminder.created", "todo.reminder.updated", "todo.reminder.deleted"].includes(action)) {
         throw new Error("Acción de auditoría de tarea no válida.");
     }
     const result = await transactEntity({
         id: "todoList", targetId, actorId, action, database, collectionPath: [],
-        allowEmptyRoot: false, change: (data, _entities, root) => change(data || {}, root)
+        allowEmptyRoot: false, change: (data, _entities, root) => {
+            const outcome = change(data || {}, root);
+            for (const key of ["taskId", "sourceTaskId"]) {
+                if (outcome?.auditDetails?.[key] !== undefined &&
+                    (typeof outcome.auditDetails[key] !== "string" ||
+                     !/^[A-Za-z0-9_-]+$/.test(outcome.auditDetails[key]))) {
+                    throw new Error("Identificador de tarea de auditoría no válido.");
+                }
+            }
+            return outcome;
+        }
     });
     if (result === null) {
         throw Object.assign(new Error("No se pudo confirmar la operación auditada de tareas."), { statusCode: 503 });
@@ -332,7 +369,8 @@ function transactRolePermissions({ id, actorId, change, database = getAdminDatab
 }
 
 function transactPermissionRole({ id, actorId, action, change, database = getAdminDatabase() }) {
-    if (!["role.profile.created", "role.profile.updated", "role.profile.deactivated"].includes(action)) {
+    if (!["role.profile.created", "role.profile.updated", "role.profile.deactivated",
+        "role.profile.activated", "role.profile.deleted"].includes(action)) {
         throw new Error("Acción de auditoría de perfil no válida.");
     }
     return transactEntity({ id, actorId, action, change, database, collection: "authRoles", allowEmptyRoot: false });

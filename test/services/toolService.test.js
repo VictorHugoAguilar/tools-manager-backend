@@ -64,6 +64,7 @@ function createToolServiceHarness(initialTools = {}, { cacheEnabled = true } = {
             const toolId = reference.path.replace("tools/", "");
             const next = change(store.tools[toolId] ?? null);
             if (next === undefined) return { committed: false, snapshot: createSnapshot(null) };
+            if (next === null) return { committed: true, snapshot: createSnapshot(null) };
             store.tools[toolId] = next;
             return { committed: true, snapshot: createSnapshot(next) };
         },
@@ -207,6 +208,27 @@ test("updateLocation changes only the location and invalidates cached lists and 
     assert.equal(reads.all, 2);
     assert.equal(reads.byId, 2);
     assert.equal(await toolService.updateLocation("missing", "New", "actor"), null);
+});
+
+test("audited location changes preserve concurrent fields and carry the actor", async () => {
+    let captured;
+    const toolService = loadModuleWithMocks(path.resolve(__dirname, "../../src/services/toolService.js"), {
+        "../audit/businessOutbox": {
+            isToolAuditEnabled: () => true,
+            transactTool: async (operation) => {
+                captured = operation;
+                return operation.change({ name: "Concurrent", location: "Old" }).result;
+            }
+        },
+        "../cache/sharedCache": {
+            cache: { invalidate() {}, invalidatePrefix() {} }, cacheConfig: {}
+        }
+    });
+    const result = await toolService.updateLocation("tool", "New", "actor");
+    assert.equal(captured.action, "tool.updated");
+    assert.equal(captured.actorId, "actor");
+    assert.deepEqual(result, { id: "tool", name: "Concurrent", location: "New" });
+    assert.equal(captured.change(null), null);
 });
 
 test("updateImageUrl clears or updates the image url", async () => {

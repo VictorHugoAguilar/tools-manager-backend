@@ -1097,15 +1097,28 @@ function todoListAuditedActivity(data, itemId, activityId, userId, action, previ
     } };
 }
 
-async function todoListCreateItem(payload, todoListUserId) {
+async function todoListCreateItem(payload, todoListUserId, sourceItemId = "") {
     if (isTodoItemAuditEnabled()) {
         todoListValidateAuditId(todoListUserId);
+        if (sourceItemId) todoListValidateAuditId(sourceItemId);
         const id = randomUUID();
         const activityId = randomUUID();
         const recurrenceId = randomUUID();
         const now = new Date().toISOString();
-        await transactTodoItem({ targetId: id, actorId: todoListUserId, action: "todo.item.created",
+        await transactTodoItem({ targetId: id, actorId: todoListUserId,
+            action: sourceItemId ? "todo.item.duplicated" : "todo.item.created",
             change: (data, root) => {
+                if (sourceItemId) {
+                    const source = todoListAuditedItem(data, sourceItemId, todoListUserId);
+                    payload = {
+                        title: `${source.title} (copia)`, description: source.description,
+                        todoListId: source.todoListId, sectionId: source.sectionId,
+                        priority: source.priority, isImportant: source.isImportant,
+                        dueDate: source.dueDate, dueTime: source.dueTime, timeZone: source.timeZone,
+                        labelIds: todoListAuditedRelationIds(data, "TodoListItemLabels", sourceItemId),
+                        assigneeUserIds: todoListAuditedRelationIds(data, "TodoListItemAssignees", sourceItemId)
+                    };
+                }
                 const title = todoListNormalizeName(payload?.title, "El título", 200);
                 const listId = payload?.todoListId || "";
                 const sectionId = payload?.sectionId || "";
@@ -1142,7 +1155,8 @@ async function todoListCreateItem(payload, todoListUserId) {
                     ...recurrence, todoListItemId: id, ownerUserId: todoListUserId, nextDueDate: dueDate
                 } };
                 todoListAuditedActivity(data, id, activityId, todoListUserId, "created", null, { title }, now);
-                return { value: data, result: true };
+                return { value: data, result: true,
+                    ...(sourceItemId ? { auditDetails: { sourceTaskId: sourceItemId } } : {}) };
             } });
         return todoListGetItem(id, todoListUserId);
     }
@@ -1649,6 +1663,36 @@ async function todoListUpdateItem(todoListItemId, payload, todoListUserId) {
 }
 
 async function todoListDeleteItem(todoListItemId, todoListUserId) {
+    if (isTodoItemAuditEnabled()) {
+        todoListValidateAuditId(todoListItemId);
+        todoListValidateAuditId(todoListUserId);
+        const now = new Date().toISOString();
+        await transactTodoItem({ targetId: todoListItemId, actorId: todoListUserId, action: "todo.item.deleted",
+            change: (data, root) => {
+                const item = todoListAuditedItem(data, todoListItemId, todoListUserId);
+                if (!item.todoListId && item.createdByUserId !== todoListUserId) {
+                    throw todoListError("Solo quien creó esta tarea puede eliminarla.", 403);
+                }
+                for (const [id, attachment] of Object.entries(data.TodoListItemAttachments?.[todoListItemId] || {})) {
+                    todoListRetainAttachment(root, todoListItemId, id, attachment, now);
+                }
+                for (const [id, reminder] of Object.entries(data.TodoListReminders?.[todoListItemId] || {})) {
+                    if (data.TodoListNotifications?.[reminder.userId]) delete data.TodoListNotifications[reminder.userId][id];
+                }
+                for (const [id, child] of Object.entries(data.TodoListChildItems || {})) {
+                    if (child.todoListItemId === todoListItemId) delete data.TodoListChildItems[id];
+                }
+                for (const collection of ["TodoListItems", "TodoListItemLabels", "TodoListItemAssignees",
+                    "TodoListItemComments", "TodoListItemAttachments", "TodoListActivities", "TodoListReminders"]) {
+                    if (data[collection]) delete data[collection][todoListItemId];
+                }
+                if (item.recurrenceId && data.TodoListRecurrences?.[item.recurrenceId]) {
+                    data.TodoListRecurrences[item.recurrenceId].isActive = false;
+                }
+                return { value: data, result: true };
+            } });
+        return;
+    }
     const { item: todoListItem, projectRole } = await todoListGetItemAccess(todoListItemId, todoListUserId, true);
     if (!todoListItem.todoListId && todoListItem.createdByUserId !== todoListUserId) {
         throw todoListError("Solo quien creó esta tarea puede eliminarla.", 403);
@@ -2135,6 +2179,7 @@ async function todoListSetItemPosition(todoListItemId, position, todoListUserId)
 }
 
 async function todoListDuplicateItem(todoListItemId, todoListUserId) {
+    if (isTodoItemAuditEnabled()) return todoListCreateItem(null, todoListUserId, todoListItemId);
     const todoListItem = await todoListGetItem(todoListItemId, todoListUserId);
     return todoListCreateItem({
         title: `${todoListItem.title} (copia)`,
@@ -2178,7 +2223,7 @@ async function todoListCreateChild(todoListItemId, payload, todoListUserId) {
                 };
                 data.TodoListChildItems = { ...children, [id]: child };
                 todoListAuditedActivity(data, todoListItemId, activityId, todoListUserId, "child-created", null, title, now);
-                return { value: data, result: { id, ...child } };
+                return { value: data, result: { id, ...child }, auditDetails: { taskId: todoListItemId } };
             } });
     }
     const { item: todoListParent } = await todoListGetItemAccess(todoListItemId, todoListUserId, true);
@@ -2227,7 +2272,7 @@ async function todoListUpdateChild(todoListChildId, payload, todoListUserId) {
                 if (!Object.keys(changes).length) throw todoListError("No hay cambios para guardar.");
                 Object.assign(child, changes);
                 todoListAuditedActivity(data, child.todoListItemId, activityId, todoListUserId, "child-updated", null, changes, now);
-                return { value: data, result: { id: todoListChildId, ...child } };
+                return { value: data, result: { id: todoListChildId, ...child }, auditDetails: { taskId: child.todoListItemId } };
             } });
     }
     const todoListChildSnapshot = await todoListRef(`TodoListChildItems/${todoListChildId}`).get();
@@ -2268,7 +2313,7 @@ async function todoListDeleteChild(todoListChildId, todoListUserId) {
                 todoListAuditedItem(data, child.todoListItemId, todoListUserId);
                 delete children[todoListChildId];
                 todoListAuditedActivity(data, child.todoListItemId, activityId, todoListUserId, "child-deleted", child.title, null, now);
-                return { value: data, result: true };
+                return { value: data, result: true, auditDetails: { taskId: child.todoListItemId } };
             } });
         return;
     }
@@ -2303,7 +2348,8 @@ async function todoListAddComment(todoListItemId, payload, todoListUserId) {
                 data.TodoListItemComments = { ...allComments, [todoListItemId]: { ...comments, [id]: comment } };
                 todoListAuditedActivity(data, todoListItemId, activityId, todoListUserId, "comment-added", null, null, now);
                 return { value: data, result: { id, ...comment,
-                    authorName: `${user.firstName || ""} ${user.lastName || ""}`.trim() } };
+                    authorName: `${user.firstName || ""} ${user.lastName || ""}`.trim() },
+                    auditDetails: { taskId: todoListItemId } };
             } });
     }
     await todoListGetItemAccess(todoListItemId, todoListUserId, true);
@@ -2352,7 +2398,7 @@ async function todoListUpdateComment(todoListCommentId, payload, todoListUserId)
                 comment.content = todoListNormalizeName(payload?.content, "El comentario", 4000);
                 comment.updatedAt = now;
                 todoListAuditedActivity(data, itemId, activityId, todoListUserId, "comment-updated", null, null, now);
-                return { value: data, result: { id: todoListCommentId, ...comment } };
+                return { value: data, result: { id: todoListCommentId, ...comment }, auditDetails: { taskId: itemId } };
             } });
     }
     const todoListCommentsSnapshot = await todoListRef("TodoListItemComments").get();
@@ -2393,7 +2439,7 @@ async function todoListDeleteComment(todoListCommentId, todoListUserId) {
                 }
                 delete data.TodoListItemComments[itemId][todoListCommentId];
                 todoListAuditedActivity(data, itemId, activityId, todoListUserId, "comment-deleted", null, null, now);
-                return { value: data, result: true };
+                return { value: data, result: true, auditDetails: { taskId: itemId } };
             } });
         return;
     }
@@ -2424,9 +2470,49 @@ function todoListAuditedComment(data, commentId, userId) {
     throw todoListError("El comentario no existe.", 404);
 }
 
+function todoListRetainAttachment(root, taskId, attachmentId, attachment, now) {
+    todoListValidateAuditId(attachmentId);
+    if (typeof attachment?.storagePath !== "string" || !attachment.storagePath) {
+        throw todoListError("El archivo adjunto no tiene una ruta válida para su conservación.", 409);
+    }
+    root.retainedTodoListAttachments = root.retainedTodoListAttachments || {};
+    if (Object.hasOwn(root.retainedTodoListAttachments, attachmentId)) {
+        throw todoListError("El archivo adjunto ya está pendiente de conciliación.", 409);
+    }
+    root.retainedTodoListAttachments[attachmentId] = { taskId, path: attachment.storagePath, retainedAt: now };
+}
+
 async function todoListAddAttachment(todoListItemId, todoListFile, todoListUserId) {
+    const auditEnabled = isTodoItemAuditEnabled();
+    if (auditEnabled) {
+        todoListValidateAuditId(todoListItemId);
+        todoListValidateAuditId(todoListUserId);
+    }
     await todoListGetItemAccess(todoListItemId, todoListUserId, true);
     const todoListAttachment = await todoListUploadAttachment(todoListItemId, todoListFile, todoListUserId);
+    if (auditEnabled) {
+        const activityId = randomUUID();
+        const now = new Date().toISOString();
+        try {
+            await transactTodoItem({ targetId: todoListAttachment.id, actorId: todoListUserId, action: "todo.attachment.created",
+                change: (data) => {
+                    todoListAuditedItem(data, todoListItemId, todoListUserId);
+                    const all = data.TodoListItemAttachments || {};
+                    const attachments = all[todoListItemId] || {};
+                    if (Object.hasOwn(attachments, todoListAttachment.id)) throw todoListError("El archivo adjunto ya existe.", 409);
+                    data.TodoListItemAttachments = { ...all, [todoListItemId]: {
+                        ...attachments, [todoListAttachment.id]: todoListAttachment
+                    } };
+                    todoListAuditedActivity(data, todoListItemId, activityId, todoListUserId,
+                        "attachment-added", null, todoListAttachment.fileName, now);
+                    return { value: data, result: true, auditDetails: { taskId: todoListItemId } };
+                } });
+        } catch (error) {
+            console.error("No se pudo confirmar el adjunto de tarea; se conserva para revisión.", todoListAttachment.id, error);
+            throw error;
+        }
+        return { ...todoListAttachment, url: await todoListGetAttachmentUrl(todoListAttachment.storagePath) };
+    }
     try {
         await todoListRef(`TodoListItemAttachments/${todoListItemId}/${todoListAttachment.id}`).set(todoListAttachment);
     } catch (error) {
@@ -2441,6 +2527,26 @@ async function todoListAddAttachment(todoListItemId, todoListFile, todoListUserI
 }
 
 async function todoListDeleteAttachmentById(todoListAttachmentId, todoListUserId) {
+    if (isTodoItemAuditEnabled()) {
+        todoListValidateAuditId(todoListAttachmentId);
+        todoListValidateAuditId(todoListUserId);
+        const activityId = randomUUID();
+        const now = new Date().toISOString();
+        await transactTodoItem({ targetId: todoListAttachmentId, actorId: todoListUserId, action: "todo.attachment.deleted",
+            change: (data, root) => {
+                for (const [taskId, attachments] of Object.entries(data.TodoListItemAttachments || {})) {
+                    if (!attachments || !Object.hasOwn(attachments, todoListAttachmentId)) continue;
+                    todoListValidateAuditId(taskId);
+                    todoListAuditedItem(data, taskId, todoListUserId);
+                    todoListRetainAttachment(root, taskId, todoListAttachmentId, attachments[todoListAttachmentId], now);
+                    delete attachments[todoListAttachmentId];
+                    todoListAuditedActivity(data, taskId, activityId, todoListUserId, "attachment-deleted", null, null, now);
+                    return { value: data, result: true, auditDetails: { taskId } };
+                }
+                throw todoListError("El archivo adjunto no existe.", 404);
+            } });
+        return;
+    }
     const todoListAttachmentsSnapshot = await todoListRef("TodoListItemAttachments").get();
     let todoListAttachmentEntry;
     for (const [todoListItemId, attachments] of Object.entries(todoListAttachmentsSnapshot.val() || {})) {
@@ -2531,7 +2637,7 @@ async function todoListCreateReminder(todoListItemId, payload, todoListUserId) {
                     type, status: "scheduled", createdAt: now
                 };
                 data.TodoListReminders = { ...allReminders, [todoListItemId]: { ...reminders, [id]: value } };
-                return { value: data, result: { id, ...value } };
+                return { value: data, result: { id, ...value }, auditDetails: { taskId: todoListItemId } };
             }
         });
         if (todoListReminderWorkerStarted && new Date(reminder.reminderDateTime) <= new Date()) {
@@ -2576,10 +2682,10 @@ async function todoListUpdateReminder(todoListReminderId, payload, todoListUserI
         const updated = await transactTodoItem({
             targetId: todoListReminderId, actorId: todoListUserId, action: "todo.reminder.updated",
             change: (data) => {
-                const { item, reminder } = todoListAuditedReminder(data, todoListReminderId, todoListUserId, "modificar");
+                const { itemId, item, reminder } = todoListAuditedReminder(data, todoListReminderId, todoListUserId, "modificar");
                 const changes = todoListReminderChanges(item, reminder, payload);
                 Object.assign(reminder, changes);
-                return { value: data, result: { id: todoListReminderId, ...reminder } };
+                return { value: data, result: { id: todoListReminderId, ...reminder }, auditDetails: { taskId: itemId } };
             }
         });
         if (updated.status === "scheduled" && todoListReminderWorkerStarted &&
@@ -2654,7 +2760,7 @@ async function todoListDeleteReminder(todoListReminderId, todoListUserId) {
             change: (data) => {
                 const { itemId } = todoListAuditedReminder(data, todoListReminderId, todoListUserId, "eliminar");
                 delete data.TodoListReminders[itemId][todoListReminderId];
-                return { value: data, result: true };
+                return { value: data, result: true, auditDetails: { taskId: itemId } };
             }
         });
         return;
@@ -2871,6 +2977,7 @@ module.exports = {
     todoListDeleteSection,
     todoListDuplicateItem,
     todoListGetItem,
+    todoListGetItemAccess,
     todoListGetLocalDate,
     todoListGetMembers,
     todoListGetNotifications,

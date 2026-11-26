@@ -695,7 +695,7 @@ async function addComment(taskId, text, actor) {
         const commentId = boardRef(`tasks/${taskId}/comments`).push().key;
         const historyId = randomUUID();
         const now = new Date().toISOString();
-        return transactTaskBoardTask({ targetId: commentId, actorId: actor?.id, action: "task_board.comment.created",
+        return transactTaskBoardTask({ targetId: commentId, taskId, actorId: actor?.id, action: "task_board.comment.created",
             change: (board) => {
                 if (!Object.hasOwn(board.tasks || {}, taskId)) return null;
                 const task = board.tasks[taskId];
@@ -738,7 +738,7 @@ async function updateComment(taskId, commentId, text, actor) {
     if (isTaskBoardTaskAuditEnabled()) {
         const updatedAt = new Date().toISOString();
         const historyId = randomUUID();
-        return transactTaskBoardTask({ targetId: commentId, actorId: actor?.id, action: "task_board.comment.updated",
+        return transactTaskBoardTask({ targetId: commentId, taskId, actorId: actor?.id, action: "task_board.comment.updated",
             change: (board) => {
                 if (!Object.hasOwn(board.tasks || {}, taskId)) return null;
                 const task = board.tasks[taskId];
@@ -785,7 +785,7 @@ async function removeComment(taskId, commentId, actor) {
         const deletedAt = new Date().toISOString();
         const historyId = randomUUID();
         return Boolean(await transactTaskBoardTask({
-            targetId: commentId, actorId: actor?.id, action: "task_board.comment.deleted",
+            targetId: commentId, taskId, actorId: actor?.id, action: "task_board.comment.deleted",
             change: (board) => {
                 if (!Object.hasOwn(board.tasks || {}, taskId)) return null;
                 const task = board.tasks[taskId];
@@ -837,7 +837,7 @@ async function addAttachment(taskId, file, actor) {
     if (isTaskBoardTaskAuditEnabled()) {
         try {
             const result = await transactTaskBoardTask({
-                targetId: attachment.id, actorId: actor?.id, action: "task_board.attachment.created",
+                targetId: attachment.id, taskId, actorId: actor?.id, action: "task_board.attachment.created",
                 change: (board) => {
                     if (!Object.hasOwn(board.tasks || {}, taskId)) return null;
                     const task = board.tasks[taskId];
@@ -866,9 +866,12 @@ async function addAttachment(taskId, file, actor) {
 
 async function removeAttachment(taskId, attachmentId, actor) {
     if (isTaskBoardTaskAuditEnabled()) {
+        if (![taskId, attachmentId].every((id) => typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id))) {
+            throw serviceError("El identificador del archivo adjunto no es válido.");
+        }
         const now = new Date().toISOString();
         return Boolean(await transactTaskBoardTask({
-            targetId: attachmentId, actorId: actor?.id, action: "task_board.attachment.deleted",
+            targetId: attachmentId, taskId, actorId: actor?.id, action: "task_board.attachment.deleted",
             change: (board, root) => {
                 if (!Object.hasOwn(board.tasks || {}, taskId)) return null;
                 const task = board.tasks[taskId];

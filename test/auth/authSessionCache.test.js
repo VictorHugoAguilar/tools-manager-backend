@@ -181,6 +181,36 @@ test("explicit invalidation forces sessions to be revalidated", async (t) => {
     assert.deepEqual(h.reads, { sessions: 2, profiles: 2 });
 });
 
+test("self-service changes refresh cached profile data and revoke old sessions locally", async (t) => {
+    const h = harness(t);
+    let profile = { id: "user", firstName: "Old", profileImage: "old", isActive: true,
+        sessionVersion: 1, permissions: ["app:access"] };
+    h.setProfile(profile);
+    h.add("token");
+    assert.equal((await h.service.resolveSession("token")).profile.firstName, "Old");
+    const apply = (changes) => { profile = { ...profile, ...changes }; h.setProfile(profile); return profile; };
+    const { userController } = loadModuleWithMocks(path.resolve(__dirname, "../../src/controllers/userController.js"), {
+        "../services/authSessionService": h.service,
+        "../services/userService": {
+            updateProfile: async (_id, changes) => apply(changes),
+            getProfileWithPermissions: async () => profile,
+            getPasswordHash: async () => "hash",
+            updatePasswordHash: async () => apply({ sessionVersion: 2 })
+        },
+        "../services/userAvatarService": { updateUserAvatar: async () => apply({ profileImage: "new" }) },
+        "../services/passwordService": { hashPassword: async () => "hash", verifyPassword: async () => true },
+        "./authController": { validateNewPassword: (value) => value, getPublicUser: (value) => value, issueSession: async () => {} }
+    });
+    const req = { authUser: profile, body: {}, file: {} };
+    const res = { json() {} };
+    await userController.updateMe({ ...req, body: { firstName: "New" } }, res, assert.fail);
+    assert.equal((await h.service.resolveSession("token")).profile.firstName, "New");
+    await userController.uploadMyAvatar(req, res, assert.fail);
+    assert.equal((await h.service.resolveSession("token")).profile.profileImage, "new");
+    await userController.changeMyPassword({ ...req, body: { currentPassword: "old", newPassword: "new" } }, res, assert.fail);
+    assert.equal(await h.service.resolveSession("token"), null);
+});
+
 test("invalidation prevents an older in-flight authentication from repopulating the cache", async (t) => {
     const h = harness(t);
     h.add("token");

@@ -81,7 +81,7 @@ async function createMaterialCategory(value, actorId) {
                 if (Object.hasOwn(categories, categoryRef.key)) throw Object.assign(new Error("Category already exists"), { statusCode: 409 });
                 categories[categoryRef.key] = { name };
                 return { value: { ...config, categories }, result: { id: categoryRef.key, name },
-                    auditDetails: { categoryId: categoryRef.key } };
+                    auditDetails: { categoryId: categoryRef.key, changesBefore: "null", changesAfter: JSON.stringify({ name }) } };
             } });
     }
 
@@ -117,8 +117,10 @@ async function deleteMaterialCategory(id, actorId) {
                     DEFAULT_CATEGORIES.map(({ id: defaultId, name }) => [defaultId, { name }])) };
                 const categories = config.categories || {};
                 if (!Object.hasOwn(categories, id)) return null;
+                const name = categories[id].name;
                 delete categories[id];
-                return { value: { ...config, categories }, result: true, auditDetails: { categoryId: id } };
+                return { value: { ...config, categories }, result: true,
+                    auditDetails: { categoryId: id, changesBefore: JSON.stringify({ name }), changesAfter: "null" } };
             } }));
     }
     await ensureCategoryConfig();

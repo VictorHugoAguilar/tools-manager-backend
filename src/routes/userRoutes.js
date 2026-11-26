@@ -12,6 +12,9 @@ userRouter.use(requireAuthenticated);
 
 userRouter.get("/me", userController.getMe);
 userRouter.patch("/me", requireCsrf, userController.updateMe);
+userRouter.get("/me/navigation", userController.getNavigation);
+userRouter.patch("/me/navigation/:id", requireCsrf, userController.updateNavigation);
+userRouter.delete("/me/navigation", requireCsrf, userController.resetNavigation);
 userRouter.patch("/me/password", requireCsrf, userController.changeMyPassword);
 userRouter.post("/me/avatar", requireCsrf, uploadUserAvatar, userController.uploadMyAvatar);
 

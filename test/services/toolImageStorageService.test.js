@@ -122,3 +122,21 @@ test("deleteImageByUrl deletes only firebase storage urls", async () => {
         restoreFetch();
     }
 });
+
+test("generic image deletion does not delete workshop images referenced by another module", async () => {
+    const originalBucket = process.env.FIREBASE_STORAGE_BUCKET;
+    const originalWarn = console.warn;
+    process.env.FIREBASE_STORAGE_BUCKET = "test-bucket";
+    console.warn = () => {};
+    const { service, requests, restoreFetch } = createImageServiceHarness();
+    try {
+        const url = "https://firebasestorage.googleapis.com/v0/b/test-bucket/o/workshop-storage%2Fmaterials%2Fm%2Fimage.png?alt=media";
+        assert.equal(await service.deleteImageByUrl(url), false);
+        assert.equal(requests.length, 0);
+    } finally {
+        if (originalBucket === undefined) delete process.env.FIREBASE_STORAGE_BUCKET;
+        else process.env.FIREBASE_STORAGE_BUCKET = originalBucket;
+        console.warn = originalWarn;
+        restoreFetch();
+    }
+});

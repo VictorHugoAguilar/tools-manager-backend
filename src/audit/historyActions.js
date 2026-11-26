@@ -17,10 +17,11 @@ const HISTORY_ACTIONS = {
         ...changes("todo.member", ["added", "removed"]),
         ...changes("todo.section", ["created", "updated", "deleted", "reordered"]),
         ...changes("todo.label", ["created", "updated", "deleted"]),
-        ...changes("todo.item", ["created", "updated", "moved", "completed", "reopened", "archived", "unarchived",
+        ...changes("todo.item", ["created", "duplicated", "deleted", "updated", "moved", "completed", "reopened", "archived", "unarchived",
             "importance.updated", "priority.updated", "reordered"]),
         ...changes("todo.child", ["created", "updated", "deleted"]),
         ...changes("todo.comment", ["created", "updated", "deleted"]),
+        ...changes("todo.attachment", ["created", "deleted"]),
         ...changes("todo.reminder", ["created", "updated", "deleted"])
     ],
     drawing: [
@@ -33,8 +34,9 @@ const HISTORY_ACTIONS = {
     identity: [
         ...changes("user", ["created", "updated", "deleted", "role.updated", "status.updated",
             "password.reset", "avatar.updated", "profile.updated", "password.changed", "password.recovered",
-            "registered", "registration.rolled_back"]),
-        "role.permissions.updated"
+            "registered", "registration.rolled_back", "permissions.updated"]),
+        "role.permissions.updated",
+        ...changes("role.profile", ["created", "updated", "activated", "deactivated", "deleted"])
     ]
 };
 

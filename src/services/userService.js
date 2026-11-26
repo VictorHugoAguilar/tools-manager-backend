@@ -423,6 +423,11 @@ async function updateProfileGuarded(uid, changes, options = {}) {
 async function listProfiles(filters = {}) {
     const snapshot = await getProfilesRef().get();
     const values = snapshot.val() || {};
+    const roleCounts = Object.create(null);
+    for (const profile of Object.values(values)) {
+        const roleId = profile?.roleId || "user";
+        roleCounts[roleId] = (roleCounts[roleId] || 0) + 1;
+    }
     const search = String(filters.search || "").trim().toLowerCase();
     const users = Object.entries(values)
         .map(([id, value]) => normalizeProfile(id, value))
@@ -446,6 +451,7 @@ async function listProfiles(filters = {}) {
     return {
         users: users.slice((page - 1) * limit, page * limit),
         total,
+        roleCounts,
         page,
         limit,
         pages: Math.ceil(total / limit)

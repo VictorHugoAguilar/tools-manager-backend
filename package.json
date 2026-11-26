@@ -11,8 +11,10 @@
         "bootstrap:admin": "node scripts/bootstrap-admin.js",
         "permissions:preview": "node scripts/inspect-module-permissions.js",
         "permissions:apply": "node scripts/apply-module-permissions.js",
+        "workshop-images:reconcile": "node scripts/reconcile-workshop-images.js",
         "test": "node --test",
         "start": "node src/server.js",
+        "dev:start": "nodemon src/server.js",
         "dev": "node --watch src/server.js",
         "start:collaboration": "node src/collaboration/drawingCollaborationServer.js"
     },
@@ -25,14 +27,15 @@
     "author": "",
     "license": "MIT",
     "dependencies": {
-        "cors": "^2.8.6",
         "@hocuspocus/server": "^4.8.0",
+        "cors": "^2.8.6",
         "dotenv": "^16.4.5",
         "express": "^4.19.2",
         "firebase": "^11.0.2",
         "firebase-admin": "^13.10.0",
         "multer": "^1.4.5-lts.1",
         "nodemailer": "^10.3.1",
+        "nodemon": "^3.1.14",
         "yjs": "^13.6.33"
     }
 }

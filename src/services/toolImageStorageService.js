@@ -188,6 +188,11 @@ async function deleteImageByUrl(fileUrl) {
             return false;
         }
 
+        if (storagePath.startsWith("workshop-storage/materials/")) {
+            console.warn("Workshop images must be removed through the reconciliation procedure.");
+            return false;
+        }
+
         const deleteUrl = `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(storagePath)}`;
         const response = await requestFirebaseStorage(deleteUrl, {
             method: "DELETE"

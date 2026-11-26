@@ -72,6 +72,7 @@ test("storage history reports index failures safely and does not disguise permis
     let failure = Object.assign(new Error("The query requires an index: https://private.example"), {
         code: 9, details: "The query requires an index: https://private.example"
     });
+
     const query = {
         doc: () => ({ async create() { calls.push("audit"); } }),
         where() { return this; },
@@ -112,6 +113,39 @@ test("storage history reports index failures safely and does not disguise permis
         assert.deepEqual(calls, ["audit", "read"]);
     } finally {
         console.error = originalError;
+        await new Promise((resolve) => server.close(resolve));
+    }
+});
+
+test("workshop history restricts change details when module authorization is enabled", async () => {
+    const previous = process.env.MODULE_PERMISSIONS_ENABLED;
+    process.env.MODULE_PERMISSIONS_ENABLED = "true";
+    const event = {
+        action: "workshop.materials.updated", auditScope: "workshop", actorId: "user", targetId: "item",
+        occurredAt: "2026-01-01T00:00:00.000Z",
+        changesBefore: '{"quantity":1}', changesAfter: '{"quantity":2}'
+    };
+    const query = {
+        doc: () => ({ create: async () => {} }),
+        where() { return this; }, orderBy() { return this; }, limit() { return this; },
+        async get() { return { docs: [{ id: "event", data: () => event }] }; }
+    };
+    const app = express();
+    app.use("/api/monitoring", createMonitoringRouter({
+        manager: { enabled: false }, getDatabase: () => ({ collection: () => query })
+    }));
+    const server = app.listen(0);
+    await new Promise((resolve) => server.once("listening", resolve));
+    try {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/monitoring/storage-history/workshop`,
+            { headers: { cookie: "tm_session=allowed" } });
+        const body = await response.json();
+        assert.equal(body.detailsRestricted, true);
+        assert.equal(body.events[0].changesBefore, undefined);
+        assert.equal(body.events[0].changesAfter, undefined);
+    } finally {
+        if (previous === undefined) delete process.env.MODULE_PERMISSIONS_ENABLED;
+        else process.env.MODULE_PERMISSIONS_ENABLED = previous;
         await new Promise((resolve) => server.close(resolve));
     }
 });

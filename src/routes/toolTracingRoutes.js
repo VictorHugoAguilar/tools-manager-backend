@@ -2,7 +2,7 @@ const express = require("express");
 const { randomUUID } = require("node:crypto");
 const { getFirestore, Timestamp } = require("firebase-admin/firestore");
 const { getAdminApp } = require("../config/firebaseAdmin");
-const { requireAuthenticated, requirePermission } = require("../middleware/authMiddleware");
+const { requireAuthenticated, requirePermission, requireModuleWhenEnabled } = require("../middleware/authMiddleware");
 
 const TOOL_ACTIONS = ["tool.created", "tool.updated", "tool.state.updated", "tool.image.updated", "tool.deleted"];
 const REPAIR_ACTIONS = ["repair.created", "repair.updated", "repair.deleted"];
@@ -10,7 +10,8 @@ const LIMIT = 25;
 
 function createToolTracingRouter({ getDatabase = () => getFirestore(getAdminApp()) } = {}) {
     const router = express.Router();
-    router.use(requireAuthenticated, requirePermission("tracing:app"));
+    router.use(requireAuthenticated, requirePermission("tracing:app"),
+        requireModuleWhenEnabled("dashboard", "inventory", "categories", "reports", "repairs"));
     router.get("/:toolId/history", async (req, res, next) => {
         const { toolId } = req.params;
         if (!toolId || toolId.length > 128 || /[.#$/\[\]\u0000-\u001f\u007f]/.test(toolId) ||
@@ -33,13 +34,20 @@ function createToolTracingRouter({ getDatabase = () => getFirestore(getAdminApp(
                 return next(error);
             });
             const events = db.collection("auditEvents");
-            const [tools, repairs] = await Promise.all([
-                events.where("targetId", "==", toolId).where("action", "in", TOOL_ACTIONS)
-                    .orderBy("occurredAt", "desc").limit(LIMIT).get(),
-                events.where("toolId", "==", toolId).where("action", "in", REPAIR_ACTIONS)
-                    .orderBy("occurredAt", "desc").limit(LIMIT).get()
-            ]);
-            const mapped = [...tools.docs, ...repairs.docs].map((doc) => {
+            const permissions = req.authUser.permissions;
+            const legacy = process.env.MODULE_PERMISSIONS_ENABLED !== "true";
+            const queries = [];
+            if (legacy || ["module:dashboard", "module:inventory", "module:categories", "module:reports"]
+                .some((permission) => permissions.includes(permission))) {
+                queries.push(events.where("targetId", "==", toolId).where("action", "in", TOOL_ACTIONS)
+                    .orderBy("occurredAt", "desc").limit(LIMIT).get());
+            }
+            if (legacy || permissions.includes("module:repairs")) {
+                queries.push(events.where("toolId", "==", toolId).where("action", "in", REPAIR_ACTIONS)
+                    .orderBy("occurredAt", "desc").limit(LIMIT).get());
+            }
+            const snapshots = await Promise.all(queries);
+            const mapped = snapshots.flatMap((snapshot) => snapshot.docs).map((doc) => {
                 const data = doc.data();
                 return {
                     eventId: doc.id, action: data.action, actorId: data.actorId,

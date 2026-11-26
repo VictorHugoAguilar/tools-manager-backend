@@ -5,6 +5,8 @@ const sessions = require("../../src/services/authSessionService");
 const original = sessions.resolveSession;
 sessions.resolveSession = async (token) => token === "tracing"
     ? { profile: { id: "reader", permissions: ["tracing:app"] } }
+    : token === "inventory" ? { profile: { id: "reader", permissions: ["tracing:app", "module:inventory"] } }
+    : token === "repairs" ? { profile: { id: "reader", permissions: ["tracing:app", "module:repairs"] } }
     : token === "monitoring" ? { profile: { id: "reader", permissions: ["monitoring:app"] } } : null;
 const { createToolTracingRouter } = require("../../src/routes/toolTracingRoutes");
 test.after(() => { sessions.resolveSession = original; });
@@ -63,5 +65,20 @@ test("tool history requires tracing permission and audits access before both sco
         failAudit = true;
         assert.equal((await fetch(url, options("tracing"))).status, 500);
         assert.deepEqual(calls.map((call) => call[0]), ["audit"]);
+        failAudit = false;
+        const previous = process.env.MODULE_PERMISSIONS_ENABLED;
+        process.env.MODULE_PERMISSIONS_ENABLED = "true";
+        try {
+            calls.length = 0;
+            assert.equal((await fetch(url, options("tracing"))).status, 403);
+            assert.equal(calls.length, 0);
+            const inventory = await (await fetch(url, options("inventory"))).json();
+            assert.deepEqual(inventory.events.map((event) => event.eventId), ["tool"]);
+            const repairs = await (await fetch(url, options("repairs"))).json();
+            assert.deepEqual(repairs.events.map((event) => event.eventId), ["repair"]);
+        } finally {
+            if (previous === undefined) delete process.env.MODULE_PERMISSIONS_ENABLED;
+            else process.env.MODULE_PERMISSIONS_ENABLED = previous;
+        }
     } finally { await new Promise((resolve) => server.close(resolve)); }
 });

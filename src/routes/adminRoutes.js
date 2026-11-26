@@ -26,6 +26,10 @@ adminRouter.patch("/roles/:roleId", requireModuleManagement, requirePermission("
     requirePermission("roles:manage"), requireCsrf, secureAdminController.updateRoleProfile);
 adminRouter.post("/roles/:roleId/deactivate", requireModuleManagement, requirePermission("users:manage"),
     requirePermission("roles:manage"), requireCsrf, secureAdminController.deactivateRole);
+adminRouter.post("/roles/:roleId/activate", requireModuleManagement, requirePermission("users:manage"),
+    requirePermission("roles:manage"), requireCsrf, secureAdminController.activateRole);
+adminRouter.delete("/roles/:roleId", requireModuleManagement, requirePermission("users:manage"),
+    requirePermission("roles:manage"), requireCsrf, secureAdminController.deleteRole);
 adminRouter.patch(
     "/roles/:roleId/permissions",
     requirePermission("roles:manage"),

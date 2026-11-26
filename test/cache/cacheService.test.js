@@ -42,6 +42,7 @@ test("invalid keys, ttl and loaders are rejected", async () => {
     }
     await assert.rejects(cache.getOrLoad("a", null, 10), TypeError);
     assert.throws(() => new CacheService({ maxEntries: 0 }), RangeError);
+    assert.throws(() => new CacheService({ maxConcurrentLoads: 0 }), RangeError);
 });
 
 test("concurrent getOrLoad calls for one key share a single loader execution", async () => {
@@ -71,6 +72,27 @@ test("different keys load in parallel", async () => {
     gates.b.resolve(2);
     gates.a.resolve(1);
     assert.deepEqual(await Promise.all([first, second]), [1, 2]);
+});
+
+test("concurrent loads are bounded even after invalidation and release capacity after completion", async () => {
+    const cache = new CacheService({ maxConcurrentLoads: 2 });
+    const first = deferred();
+    const second = deferred();
+    const a = cache.getOrLoad("a", () => first.promise, 1000);
+    const b = cache.getOrLoad("b", () => second.promise, 1000);
+    const shared = cache.getOrLoad("a", () => assert.fail("must share"), 1000);
+    cache.invalidate("a");
+    await assert.rejects(cache.getOrLoad("c", () => assert.fail("must not start"), 1000), { statusCode: 503 });
+    assert.equal(cache.stats().activeLoads, 2);
+    assert.equal(cache.stats().overloads, 1);
+    first.resolve("old");
+    assert.deepEqual(await Promise.all([a, shared]), ["old", "old"]);
+    assert.equal(cache.get("a"), undefined);
+    assert.equal(await cache.getOrLoad("c", () => "new", 1000), "new");
+    second.reject(new Error("offline"));
+    await assert.rejects(b, /offline/);
+    assert.equal(cache.stats().activeLoads, 0);
+    assert.equal(await cache.getOrLoad("b", () => "recovered", 1000), "recovered");
 });
 
 test("a failing loader is not cached and allows retry", async () => {

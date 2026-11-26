@@ -6,12 +6,8 @@ const {
     searchMaterials,
     updateEntity
 } = require("../services/workshopStorageService");
-const {
-    deleteMaterialImage,
-    uploadMaterialImage
-} = require("../services/workshopStorageImageService");
+const { uploadMaterialImage } = require("../services/workshopStorageImageService");
 const { validateWorkshopStoragePayload } = require("../validators/workshopStorageValidator");
-const { isWorkshopStorageAuditEnabled } = require("../audit/businessOutbox");
 const {
     createMaterialCategory,
     deleteMaterialCategory,
@@ -114,7 +110,6 @@ function createWorkshopStorageController() {
 
             const deleted = await deleteEntity("materials", req.params.id, req.authUser?.id);
             if (!deleted) return res.status(404).json({ message: "Record not found" });
-            if (!isWorkshopStorageAuditEnabled()) await deleteMaterialImage(existing.imagePath);
             return res.status(204).send();
         }),
         uploadMaterialImage: respond(async (req, res) => {
@@ -130,20 +125,9 @@ function createWorkshopStorageController() {
 
             const uploaded = await uploadMaterialImage(req.params.id, req.file);
 
-            try {
-                const material = await updateEntity("materials", req.params.id, uploaded, req.authUser?.id, "image.updated");
-                if (!material) {
-                    await deleteMaterialImage(uploaded.imagePath);
-                    return res.status(404).json({ message: "Material not found" });
-                }
-                if (existing.imagePath && !isWorkshopStorageAuditEnabled()) {
-                    await deleteMaterialImage(existing.imagePath);
-                }
-                return res.json({ material });
-            } catch (error) {
-                if (!isWorkshopStorageAuditEnabled()) await deleteMaterialImage(uploaded.imagePath);
-                throw error;
-            }
+            const material = await updateEntity("materials", req.params.id, uploaded, req.authUser?.id, "image.updated");
+            if (!material) return res.status(404).json({ message: "Material not found" });
+            return res.json({ material });
         })
     };
 }

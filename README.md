@@ -84,6 +84,29 @@ Las imagenes se suben a Firebase Storage en la carpeta `tools/<toolId>/`.
 
 ## Endpoints
 
+### Preferencias personales de navegación
+
+El catálogo de navegación comparte sus módulos con el catálogo de permisos y
+añade Mi perfil. La visibilidad predeterminada de cada entrada está definida en
+el catálogo. Estas preferencias no conceden ni revocan permisos.
+
+- `GET /api/users/me/navigation`: catálogo y preferencias del usuario de la sesión.
+- `PATCH /api/users/me/navigation/:id`: guarda `{ "visible": false }` o
+  `{ "visible": true }` para una entrada del catálogo.
+- `DELETE /api/users/me/navigation`: restaura los valores predeterminados.
+
+Todos requieren sesión; las escrituras también requieren CSRF. Las preferencias
+se guardan en RTDB en `userPreferences/<uid>/navigation/<id>`, separadas del
+perfil de autenticación. La lectura no usa la caché de sesión: normalmente se
+hace una vez al cargar la aplicación, con una escritura por cambio o
+restauración. Cada cambio actualiza solo su clave; las escrituras simultáneas
+sobre la misma clave o una restauración se resuelven por último cambio aplicado.
+Las pestañas abiertas no se sincronizan automáticamente.
+
+La eliminación de una cuenta no elimina actualmente este nodo independiente;
+sus preferencias no sensibles quedan huérfanas y deben limpiarse mediante un
+procedimiento administrativo. No se crean ni modifican datos durante el despliegue.
+
 ### Telemetría (base experimental, incompleta)
 
 #### Matriz de cobertura de monitorización y auditoría
@@ -102,8 +125,8 @@ correos ni identificadores de recursos (rutas normalizadas): `auth.login.succeed
 `auth.access.denied` para 401/403 en la API (máximo 60 por minuto y proceso,
 el resto se cuenta en `accessDeniedSuppressed`); `api.action.completed` para
 POST/PUT/PATCH/DELETE de usuarios, administración, técnicos, ubicaciones, tipos,
-etiquetas, cajas, configuración de estanterías y taller (los 5xx ya generan
-`http.request.failed`; herramientas y tareas conservan sus eventos propios); y
+etiquetas, cajas y configuración de estanterías (los 5xx ya generan
+`http.request.failed`; taller, herramientas y tareas conservan sus eventos propios); y
 `process.uncaught_exception` / `process.unhandled_rejection`, que guardan solo
 el nombre del error, intentan volcar la cola durante 2 s y terminan el proceso
 con código 1, como haría Node por defecto. Son telemetría y pueden perderse.
@@ -120,8 +143,8 @@ organizadores, compartimentos, materiales e imagen de material) emiten
 código HTTP, la duración, `traceId` y `requestId`; nunca identificadores, consultas
 ni cuerpos. Las lecturas siguen registrándose con `storage.workshop.*`. El historial
 por elemento se consulta en `GET /api/tracing/workshop/:targetId/history`
-(permiso `tracing:app`, 25 cambios, reutiliza el índice `targetId` + `action` +
-`occurredAt`) y se muestra en la página de almacenamiento del taller; el historial
+(permiso `tracing:app`, páginas de 25; `type=category` busca por identificador
+de categoría) y se muestra en la página de almacenamiento del taller; el historial
 "examPractice": {
   "users": {
     "$userId": {
@@ -184,11 +207,11 @@ auditan hitos y cambios de acceso, no cada actualización WebSocket.
 | Tablero: comentarios y adjuntos | Auditoría experimental `AUDIT_TASK_BOARD_TASKS_ENABLED`: `task_board.comment.created/updated/deleted` y `task_board.attachment.created/deleted`. | Validar la integración con Storage y diseñar la conciliación de archivos conservados; eventos sin texto, nombres ni URL. |
 | Lista de tareas: proyectos, orden, archivo y miembros | Auditoría experimental `AUDIT_TODO_PROJECTS_ENABLED`: `todo.project.created/updated/deleted/archived/restored/reordered` y `todo.member.added/removed`. | Validar en Firebase y completar la auditoría de las operaciones relacionadas antes de habilitar. Lecturas: agregados. |
 | Lista de tareas: secciones | Auditoría experimental `AUDIT_TODO_SECTIONS_ENABLED`: `todo.section.created/updated/deleted/reordered`. | Validar en Firebase y completar las operaciones relacionadas antes de habilitar. La eliminación de un proyecto audita el proyecto, no cada sección eliminada en cascada. |
-| Lista de tareas: tareas y subtareas | Auditoría experimental `AUDIT_TODO_ITEMS_ENABLED`: `todo.item.created/updated/moved/completed/reopened/archived/unarchived/reordered`, `todo.item.importance.updated`, `todo.item.priority.updated` y `todo.child.created/updated/deleted`. La duplicación utiliza el alta y genera `todo.item.created`. | Faltan `todo.item.deleted/duplicated`. La duplicación no valida atómicamente la tarea de origen. |
+| Lista de tareas: tareas y subtareas | Auditoría experimental `AUDIT_TODO_ITEMS_ENABLED`: `todo.item.created/duplicated/deleted/updated/moved/completed/reopened/archived/unarchived/reordered`, `todo.item.importance.updated`, `todo.item.priority.updated` y `todo.child.created/updated/deleted`. | Validar permisos y concurrencia antes de habilitar en Firebase. |
 | Lista de tareas: etiquetas | Auditoría experimental `AUDIT_TODO_LABELS_ENABLED`: `todo.label.created/updated/deleted`. | Validar en Firebase y completar las rutas que modifican relaciones de etiquetas antes de habilitar. |
 | Lista de tareas: comentarios | Auditoría experimental `AUDIT_TODO_ITEMS_ENABLED`: `todo.comment.created/updated/deleted`. | Validar permisos y concurrencia en Firebase. No guardar contenido ni nombres en los eventos. |
 | Lista de tareas: recordatorios manuales | Auditoría experimental `AUDIT_TODO_ITEMS_ENABLED`: `todo.reminder.created/updated/deleted`. | Validar en Firebase y coordinar con la edición de tareas y el procesador automático antes de habilitar. |
-| Lista de tareas: adjuntos | Sin auditoría durable específica. | Auditoría `todo.attachment.created/deleted`. No guardar contenido, texto, nombres ni URL. |
+| Lista de tareas: adjuntos | Auditoría experimental `AUDIT_TODO_ITEMS_ENABLED`: `todo.attachment.created/deleted`. Se conservan físicamente los archivos retirados. | Conciliar los archivos retenidos y las subidas de resultado incierto; no guardar contenido, nombres ni URL en eventos. |
 | Lista de tareas: recurrencia, envío de recordatorios y notificaciones | La siguiente ocurrencia creada al completar se confirma con `todo.item.completed`; no existe evento independiente de recurrencia ni auditoría de entrega automática. | Diseñar eventos idempotentes `todo.recurrence.created` y `todo.reminder.delivered` para cambios de negocio confirmados por el sistema; separar fallos de entrega como telemetría `todo.reminder.delivery.failed`. Lectura de notificaciones y marca de leída: agregados, sin auditoría durable. El actor automático debe ser una identidad de sistema explícita, no un usuario inventado. |
 | Dibujar: documentos | Auditoría experimental `AUDIT_DRAWING_DOCUMENTS_ENABLED`: `drawing.document.created/updated/deleted/archived/restored/duplicated`. | Validar concurrencia con páginas y colaboración en Firebase. |
 | Dibujar: páginas y restauración | Auditoría experimental `AUDIT_DRAWING_PAGES_ENABLED`: `drawing.page.created/updated/deleted/reordered/duplicated` y `drawing.version.restored`. | Validar las operaciones y concurrencia con colaboración en Firebase. |
@@ -206,9 +229,9 @@ separados, no un nombre literal con barras. La implementación posterior debe
 concretar el catálogo y su validación por acción, incluyendo actores y recursos
 secundarios necesarios. Los eventos de auditoría actuales no llevan todos un
 entorno ni un `traceId`; no atribuirlos retroactivamente sin verificar su origen.
-El historial de almacenamiento se consulta en la base compartida y no filtra por
-entorno. La separación real de entornos y el origen de registros históricos
-siguen pendientes de comprobarse antes de ampliar su exposición o activación.
+El historial del taller puede filtrarse por el entorno registrado en los nuevos
+eventos; los anteriores permanecen con origen desconocido. La separación física
+de entornos y el origen de registros históricos siguen pendientes de comprobarse.
 
 Para las lecturas sensibles pendientes se propone `admin.users.accessed`,
 `admin.roles.accessed`, `drawing.permissions.accessed`,
@@ -298,6 +321,12 @@ transacciones en Firebase antes de usarla.
 tareas, movimientos, comentarios y referencias de adjuntos del tablero. Los
 cambios en RTDB y los eventos se confirman juntos; los eventos contienen solo
 identificadores y acción, no títulos, comentarios, nombres ni URL de archivos.
+Los nuevos eventos de comentarios y adjuntos incluyen el identificador de su
+tarea para mostrarlos en el historial individual. Los eventos antiguos que no
+lo contienen no pueden asociarse de forma fiable. Antes de habilitar esta versión,
+actualizar todos los publicadores de outbox para aceptar `taskId` y desplegar el
+índice de `auditEvents` por `taskId`, `action` y `occurredAt` incluido en
+`firestore.monitoring.indexes.json`.
 Para evitar carreras con la edición de columnas y etiquetas, todas las instancias
 deben ejecutar esta versión y activar también `AUDIT_TASK_BOARD_CATALOGS_ENABLED`.
 El backend rechaza el arranque si se activa la auditoría de tareas sin la de
@@ -336,9 +365,9 @@ estas transacciones: no activar hasta completar esa integración y validar
 concurrencia real.
 
 `AUDIT_TODO_ITEMS_ENABLED=true` habilita experimentalmente la auditoría de
-creación, edición, movimiento, finalización, reapertura, archivo, desarchivo, importancia, prioridad y ordenación
+creación, duplicación, eliminación, edición, movimiento, finalización, reapertura, archivo, desarchivo, importancia, prioridad y ordenación
 de tareas, además de alta, edición y eliminación de subtareas, comentarios y
-recordatorios manuales.
+recordatorios manuales, y alta y eliminación de adjuntos.
 Las referencias a proyectos, secciones,
 etiquetas y responsables se comprueban en la misma transacción que los cambios,
 la actividad y el evento. La creación también guarda en ella la recurrencia
@@ -365,11 +394,29 @@ realiza sus propias escrituras y su entrega no está auditada: deben integrarse
 y comprobarse las posibles carreras con modificaciones manuales.
 Requiere `AUDIT_TODO_SECTIONS_ENABLED=true` y, por tanto,
 `AUDIT_TODO_PROJECTS_ENABLED=true`; el backend rechaza una configuración
-incompleta. La eliminación, entrega automática de recordatorios y
-restantes operaciones todavía no están auditadas. La duplicación pasa por el
-alta y produce `todo.item.created`, pero su lectura de origen es independiente.
-No activar hasta integrar las rutas restantes y validar Firebase, las condiciones
-de carrera y el aislamiento de entornos.
+incompleta. La duplicación comprueba el origen y sus relaciones en la misma
+transacción. La eliminación retira las referencias relacionadas y conserva los
+adjuntos bajo `retainedTodoListAttachments`, al igual que la eliminación de un
+adjunto individual. Storage no participa en la transacción: una subida cuya
+confirmación falle puede dejar un archivo huérfano, que se conserva y registra
+para revisión; no hay conciliación automática. Los adjuntos retirados tampoco se
+eliminan automáticamente. La entrega automática de recordatorios no está
+auditada; la lectura y marca de notificaciones son telemetría técnica, no
+auditoría durable. No activar sin validar Firebase, concurrencia, los límites de
+la raíz RTDB y el aislamiento de entornos.
+
+El historial individual muestra los últimos 25 eventos publicados de la tarea,
+incluidas nuevas operaciones de subtareas, comentarios, adjuntos y recordatorios.
+Exige `tracing:app`, acceso a la tarea y al módulo si está habilitado; no permite
+consultar una tarea eliminada. Eventos relacionados anteriores a la incorporación
+del identificador de tarea no pueden asociarse de forma fiable. Las consultas de
+monitorización con `monitoring:app` incluyen también eventos de proyectos,
+miembros, secciones y etiquetas, con identificadores de recursos privados.
+Antes del despliegue, actualizar **todos** los publicadores de outbox para
+aceptar `taskId` y `sourceTaskId` y desplegar los índices de `taskId` y
+`sourceTaskId` con `action` y `occurredAt` de
+`firestore.monitoring.indexes.json`. Las trazas técnicas identifican rutas y
+estado HTTP, no demuestran por sí solas un cambio confirmado.
 
 `AUDIT_TODO_LABELS_ENABLED=true` habilita experimentalmente la auditoría de
 alta, edición y eliminación de etiquetas de la lista de tareas. La propiedad y
@@ -468,20 +515,84 @@ referencia de imagen de material. `AUDIT_STORAGE_BOXES_ENABLED=true` habilita
 por separado la auditoría de cajas, productos, referencias de imágenes y la
 configuración de estantes. Cada cambio y evento se confirman juntos en la raíz
 de Realtime Database. No cubren otros servicios como etiquetas. Con estas
-opciones activas, las imágenes antiguas no se eliminan automáticamente, y las
-cargas fallidas pueden dejar objetos huérfanos: todavía falta una conciliación
-segura con Storage.
+opciones activas, las imágenes antiguas no se eliminan automáticamente. En
+taller esto también se aplica con la auditoría desactivada: cada carga usa una
+ruta única y se conservan las imágenes anteriores y las cargas fallidas o de
+resultado incierto para su conciliación. El borrado genérico por URL tampoco
+elimina imágenes de taller.
+
+#### Conciliación manual de imágenes del taller
+
+Storage conserva los objetos pendientes aunque falle una operación: no hay
+borrado automático ni una cola de trabajos. El comando siguiente enumera hasta
+100 objetos por página y cruza sus rutas y nombres con **una lectura completa de
+la raíz RTDB**, sin escribir ni borrar:
+
+```sh
+npm run workshop-images:reconcile -- --preview --project PROYECTO --database URL_RTDB --bucket BUCKET
+```
+
+Los tres identificadores deben coincidir exactamente con `FIREBASE_PROJECT_ID`,
+`FIREBASE_DATABASE_URL` y `FIREBASE_STORAGE_BUCKET` (sin `gs://` en el argumento
+del bucket). Las credenciales de Firebase Admin deben permitir leer la raíz
+RTDB y listar Storage. La salida contiene rutas y generaciones: protegerla como
+datos operativos y guardar una copia para la revisión. Para la siguiente página
+repetir el comando con `--page-token TOKEN`, usando `nextPageToken`. Los objetos
+referenciados, con menos de siete días desde su creación o con metadatos no
+válidos se marcan por separado. Un `candidate` **no demuestra** que esté libre:
+la lectura no es atómica con Storage, la antigüedad es la de creación y no la
+del último uso, y el análisis no cubre Firestore, otros proyectos, clientes,
+copias ni referencias externas u ofuscadas.
+
+Antes de eliminar, hacer copia verificable de los objetos y revisar cada
+candidato y todas sus posibles referencias. Detener y mantener detenidos
+**todos** los servicios, clientes y procesos que puedan escribir referencias
+o modificar Storage, en todas las instancias y proyectos, hasta terminar la
+operación. Si no puede garantizarse esto o descartarse una referencia externa,
+**no borrar**. Tras la revisión, durante esa ventana de mantenimiento, se
+puede eliminar un único objeto por ejecución:
+
+```sh
+npm run workshop-images:reconcile -- --delete --project PROYECTO --database URL_RTDB --bucket BUCKET --path RUTA_REVISADA --generation GENERACION_REVISADA --log REGISTRO_PRIVADO.jsonl --confirm-quiesced-no-external-references
+```
+
+El comando vuelve a leer RTDB, comprueba los siete días y usa una precondición
+de generación de Storage. La confirmación es una declaración del operador:
+el programa **no puede comprobar** que se hayan detenido los escritores ni
+la ausencia de referencias externas. Un fallo de base o Storage cancela la
+operación; si la respuesta de borrado es ambigua, conservar el resultado,
+inspeccionar el objeto y repetir con la misma generación durante mantenimiento.
+un objeto ya ausente devuelve `already_missing`; una generación distinta
+requiere una nueva revisión. El archivo indicado por `--log` debe estar en un
+disco persistente, sin permisos para grupo u otros y con el directorio ya
+creado. Se añade y sincroniza una intención antes de borrar, y después el
+resultado o error con el mismo identificador. Una intención sin resultado
+requiere revisar el objeto y reanudar manualmente durante mantenimiento; el
+archivo es local y no se replica automáticamente. Proteger y conservar este
+registro, la salida y la decisión de revisión. El comando no cubre objetos de
+cajas u otras rutas.
 
 Las páginas de almacenamiento y el panel de monitorización permiten consultar
-por separado los últimos 25 cambios publicados de cajas y taller, solo a usuarios
-con `monitoring:app`. No constituyen un historial general de otras áreas. El acceso al historial se
-audita en Firestore antes de leerlo. Los eventos pendientes en la outbox,
-los anteriores a la introducción de `auditScope` y los cambios realizados con
-auditoría desactivada no aparecen. El historial corresponde a toda la base
-compartida y no está aislado por entorno; tampoco incluye lecturas, que usan la
-telemetría no durable. La consulta requiere desplegar el índice `auditEvents`
-definido en `firestore.monitoring.indexes.json`; un fallo de consulta se muestra
-explícitamente y no implica un historial vacío.
+por separado los cambios publicados de cajas y taller con `monitoring:app`.
+El taller admite páginas de 25, filtro opcional por entorno e historial por
+identificador de elemento o categoría, incluso eliminados, con `tracing:app` y
+acceso al módulo cuando está habilitado. Los eventos nuevos del taller incluyen
+valores anteriores y nuevos de campos permitidos (incluidos nombres, descripciones
+y notas, pero no rutas ni URL de imágenes); los textos mayores de 2048 caracteres
+se truncan. El acceso a estos detalles requiere `app:access` y, si está activada
+la autorización por módulos, `module:workshop-storage`. Revisar los permisos y
+la política de retención antes del despliegue. Los eventos antiguos no contienen
+esos detalles ni un entorno fiable.
+
+El acceso al historial se audita en Firestore antes de leerlo. Los eventos
+pendientes en la outbox, los anteriores a `auditScope` y los cambios con auditoría
+desactivada pueden no aparecer; las lecturas usan telemetría no durable. El
+filtro de entorno usa `NODE_ENV` (`production`, `test` o `development`), no
+separa físicamente la base ni identifica eventos anteriores, y solo distingue
+instancias con valores diferentes. Desplegar los índices `auditEvents` de
+`firestore.monitoring.indexes.json` antes de usar los nuevos filtros o el historial
+de categorías. Actualizar todos los publicadores de outbox para que acepten los
+nuevos campos; las versiones anteriores no pueden publicar esas entradas.
 El índice de historial utiliza la colección `auditEvents`, `auditScope`
 ascendente y `occurredAt` descendente; Firestore añade `__name__` descendente.
 Debe estar habilitado en el proyecto utilizado por el backend, no solo definido
@@ -495,8 +606,9 @@ espacio. Firebase limita a 16 MB una solicitud de escritura desde los SDK.
 **No activar en producción** sin verificar el tamaño real, las reglas y permisos,
 la carga, los límites y la recuperación mediante emuladores y pruebas de
 concurrencia. Storage y Realtime Database no comparten transacciones: la subida
-o eliminación física de imágenes puede fallar por separado y aún necesita
-conciliación durable. Tampoco se ha probado esta fase contra Firebase real.
+o eliminación física de imágenes puede fallar por separado; la conciliación de
+taller requiere el procedimiento manual anterior. Tampoco se ha probado esta
+fase contra Firebase real.
 
 La ruta `/monitorizacion` requiere el permiso `monitoring:app`, verificado también
 en `GET /api/monitoring/overview`. El catálogo incorpora los permisos nuevos al
@@ -530,6 +642,13 @@ listas de tareas, tareas, dibujo, catálogos y usuarios/roles mediante
 `GET /api/monitoring/audit-history/:scope`. Requieren `monitoring:app`, registran
 el acceso antes de leer y muestran hasta 25 eventos publicados por ámbito. El
 acceso es global e incluye identificadores y actores de tareas y dibujos privados.
+El historial de usuarios y roles incluye perfiles y excepciones. El resultado
+confirmado se muestra cuando está presente; los valores anteriores y nuevos de
+permisos, roles y estados solo se devuelven a quienes poseen `users:manage` y
+`roles:manage`, además de `monitoring:app`. Si un cambio incluye permisos que el
+gestor no posee, sus detalles se omiten. Los eventos anteriores pueden no
+contener esos detalles. La telemetría `api.action.completed` indica que la
+solicitud terminó, no que se guardara: consulta su código HTTP.
 Se necesita desplegar el índice de `auditEvents` por `action` y `occurredAt`.
 Las vistas derivadas y preferencias locales no generan auditoría propia; las
 exportaciones de reportes tampoco están auditadas actualmente.
@@ -540,13 +659,15 @@ En Tareas el selector incluye solo las tareas cargadas en la vista actual según
 filtros y paginación. Los endpoints
 `GET /api/tracing/tasks/{board,todo}/:taskId/history` requieren `tracing:app`,
 registran el acceso antes de consultar y usan el índice existente de `targetId`,
-`action` y `occurredAt`. **Este permiso da acceso global al historial de tareas,
-incluidas tareas privadas de cualquier proyecto, incluso si el usuario no tiene
-acceso actual a ellas.** Debe asignarse solo a personal autorizado para esa
-auditoría. Los registros no incluyen contenido, ni pueden asociar de forma fiable
-comentarios, adjuntos, subtareas o recordatorios a su tarea. Muestran como máximo
-25 acciones publicadas y comparten las mismas limitaciones de auditoría
-experimental, registros pendientes y entornos indicadas arriba.
+`action` y `occurredAt`, además de los índices de lista de tareas indicados
+arriba. En el tablero, `tracing:app` permite consultar cualquier tarea, incluso
+una eliminada introduciendo su identificador; en la lista se comprueba también
+el acceso actual a la tarea. Los eventos nuevos del tablero vinculan comentarios
+y adjuntos con su tarea; los de la lista vinculan subtareas, comentarios,
+adjuntos y recordatorios. Los eventos anteriores pueden carecer de ese vínculo. Los registros no
+incluyen contenido. Muestran como máximo 25 acciones publicadas y comparten las
+limitaciones de auditoría experimental, registros pendientes y entornos
+indicadas arriba.
 Las operaciones HTTP de ambos módulos emiten `task_board.operation.completed` y
 `todo.operation.completed` con método, ruta normalizada, estado y correlación;
 no contienen identificadores de tareas, contenido ni términos de búsqueda.
@@ -800,8 +921,13 @@ invalidación segura durante cargas), la configuración y las claves. Ya se
 usa en las lecturas de `toolService` (colección base `tools:list:all` y detalle
 `tools:detail:<id>`; las escrituras invalidan tras terminar, también si fallan, y
 las comprobaciones previas a escribir leen siempre de Firebase). También en
-`workshopStorageService.findAll` (instantánea común `workshop:all` de las cinco
-colecciones; `searchMaterials` busca en memoria sobre ella). Cualquier escritura
+`workshopStorageService.findAll` (una lectura del nodo padre `workshopStorage`
+obtiene una instantánea común `workshop:all` de las cinco colecciones;
+`searchMaterials` busca en memoria sobre ella). La lectura requiere permisos de
+lectura RTDB sobre el nodo padre, no solo sobre sus hijos, y también descarga
+cualquier otro dato que exista bajo ese nodo. Verifica las reglas desplegadas
+antes de actualizar; si la lectura falla se comunica el error y no se devuelve
+una instantánea parcial. Cualquier escritura
 invalida el prefijo `workshop:`. Los catálogos (`tags`, `locations`, `technicians`, `toolTypes`) cachean solo su
 listado (`catalog:<nombre>`); `findById` y las comprobaciones previas a escribir
 leen siempre de Firebase. Las categorías de material no se cachean. La caché es por proceso: con varias
@@ -820,6 +946,12 @@ Las claves llevan prefijo por dominio (`tools:`, `workshop:`, `catalog:`); los
 filtros se normalizan y se resumen con un hash, de modo que el texto de búsqueda
 no aparece en la clave. Esta caché compartida no contiene autenticación, permisos
 ni auditoría.
+El límite de entradas no limita su tamaño en bytes. Además, con la caché activa,
+se admiten hasta 500 cargas simultáneas por proceso, incluso si se
+invalidan mientras siguen en curso. Las solicitudes que comparten una carga
+siguen agrupándose; al alcanzar el límite, una carga nueva responde con 503.
+Las estadísticas incluyen cargas activas y rechazos por saturación. Con
+`CACHE_ENABLED=false` no se aplica este límite.
 
 ### Autenticación y usuarios
 
@@ -827,20 +959,18 @@ Las cuentas de la aplicación usan credenciales propias, verificadas por la API;
 
 El servidor verifica sesiones opacas mediante una cookie `HttpOnly`, con expiración y revocación al cambiar contraseña o estado, y protege las solicitudes de escritura con un token CSRF de doble envío. Las rutas de inventario existentes requieren una sesión válida y el permiso `app:access`. Las rutas de administración requieren los permisos correspondientes.
 
-El catálogo y la protección HTTP por módulos están en integración. La bandera
-`MODULE_PERMISSIONS_ENABLED` está desactivada por defecto y el servidor rechaza
-su activación mientras no se complete la validación; no habilitarla en despliegues.
-La autenticación calcula
+La protección HTTP por módulos se habilita con `MODULE_PERMISSIONS_ENABLED=true`
+y requiere también `SECURE_ADMIN_ENABLED=true`; ambas opciones están desactivadas
+por defecto. El servidor rechaza la primera sin la segunda. La autenticación calcula
 los permisos efectivos aplicando `allow` o `deny` sobre
 el permiso heredado del rol; la ausencia de excepción conserva el valor heredado.
 Un rol inexistente o inactivo no permite iniciar ni mantener una sesión.
 El catálogo está disponible para usuarios autenticados en `GET /api/auth/modules`.
-Las rutas de negocio y las proyecciones compartidas tienen comprobaciones
-preparadas para esa bandera. Las rutas administrativas de perfiles y excepciones
-también están conectadas, pero requieren tanto la bandera de módulos como la
-administración segura y, por tanto, no son activables todavía. Los cambios de
-excepciones escriben `user.permissions.updated` en la misma transacción.
-La asignación preparatoria de roles también revalida la sesión y los permisos
+Las rutas de negocio comprueban los permisos efectivos y ofrecen proyecciones
+específicas para los datos compartidos. Las rutas administrativas de perfiles y
+excepciones requieren ambas opciones. Los cambios de excepciones escriben
+`user.permissions.updated` en la misma transacción.
+La asignación segura de roles también revalida la sesión y los permisos
 del gestor dentro de la transacción, impide cambios propios y roles inactivos,
 protege los administradores y audita el cambio.
 Con `SECURE_ADMIN_ENABLED=true`, los endpoints administrativos existentes de
@@ -865,16 +995,36 @@ que posee efectivamente, después de sus propias excepciones. También se compru
 los permisos efectivos anteriores y posteriores de los usuarios afectados,
 incluidos los inactivos. Esta política solo se aplica a los endpoints existentes
 con `SECURE_ADMIN_ENABLED=true`.
-Las operaciones internas preparatorias de perfiles permiten crear, duplicar,
-editar y desactivar roles sin usuarios asignados, con auditoría transaccional
-`role.profile.created`, `role.profile.updated` y `role.profile.deactivated`.
-Revalidan la sesión y los permisos del administrador dentro de la transacción,
-impiden modificar el propio rol y desactivar los roles predeterminados `admin` y
-`user`, e invalidan la caché local. Antes de activarlas, todos los procesos
+Las operaciones de perfiles permiten crear, duplicar, editar, activar y
+desactivar roles. También permiten eliminar roles inactivos sin usuarios
+asignados, incluidos usuarios inactivos. Desactivar también requiere que no
+haya usuarios asignados. Las operaciones generan auditoría transaccional
+`role.profile.created`, `role.profile.updated`, `role.profile.deactivated`,
+`role.profile.activated` y `role.profile.deleted`.
+Estas operaciones revalidan la sesión y los permisos del administrador dentro de
+la transacción, impiden modificar el propio rol y desactivar o eliminar los roles
+predeterminados `admin` y `user`, e invalidan la caché local. La activación
+comprueba también los permisos efectivos de cualquier usuario asignado.
+Los eventos confirmados de perfiles, permisos de rol, asignaciones y excepciones
+incluyen `result: "success"` y los valores anteriores y posteriores de permisos,
+rol o estado, según la operación; el alta administrativa también registra el rol
+inicial. No registran nombres ni descripciones. Los
+eventos antiguos sin ese campo siguen siendo válidos. Los intentos denegados no
+generan eventos transaccionales: cuando está habilitada la telemetría se recogen
+como `auth.access.denied`, con límites y sin garantía de auditoría durable.
+`POST /api/admin/roles/:roleId/activate` activa un perfil y
+`DELETE /api/admin/roles/:roleId` elimina uno inactivo; ambas operaciones
+requieren sesión, permisos de gestión y CSRF.
+Antes de habilitar o utilizar estas operaciones, todos los procesos
 publicadores deben aceptar estos eventos, el worker debe estar activo y deben
 asegurarse los flujos administrativos existentes. El endpoint actual de permisos
 por rol conserva las entradas de módulos que no administra. Las operaciones usan la
 transacción de raíz de la outbox y su límite de 8 MiB.
+Los publicadores anteriores rechazan el nuevo campo `result`: durante la
+actualización detén las escrituras administrativas y la migración, despliega esta
+versión en todos los publicadores y procesos backend, verifica el worker y
+reanuda las escrituras. No se deben ejecutar versiones antiguas junto a escritores
+que generen el nuevo formato.
 El servidor WebSocket de dibujo mantiene únicamente sus comprobaciones actuales
 de sesión y acceso al documento; no aplica permisos de módulo. Una revocación del
 módulo no cierra por sí sola las conexiones colaborativas existentes.
@@ -884,7 +1034,19 @@ y no concede monitorización ni administración.
 `npm run permissions:preview` lee roles y usuarios y muestra únicamente totales,
 roles y permisos que se añadirían; no escribe ni muestra datos personales. Las dos
 lecturas no son una instantánea atómica. El recuento de administradores tiene en
-cuenta roles inactivos y excepciones individuales. Tras revisar el resultado y
+cuenta roles inactivos y excepciones individuales. `fullAccessAdminsAfterMigration`
+indica cuántos usuarios activos con rol `admin` conservarían todos los permisos,
+incluidos monitorización y trazabilidad, después de aplicar el plan. La migración
+se bloquea si el recuento es cero; revisa y corrige explícitamente los permisos o
+excepciones antes de continuar. No se eliminan denegaciones ni se conceden permisos
+administrativos automáticamente. Si falta acceso para el rol `admin`, el operador
+puede revisar `npm run permissions:preview -- --grant-admin-permissions`; ese plan
+añade al rol `admin` los permisos ausentes, afectando a todos sus usuarios, sin
+sobrescribir denegaciones explícitas ni excepciones. Tras revisar la ampliación y
+la copia de seguridad, `npm run permissions:apply -- --apply --grant-admin-permissions`
+confirma expresamente el mismo plan. Si aún no hay un administrador efectivo
+completo, la operación se bloquea y las denegaciones deben revisarse por separado.
+Tras revisar el resultado y
 verificar que todos los publicadores de la outbox admiten `role.profile.updated`
 y que el worker está activo, `npm run permissions:apply -- --apply` aplica la
 migración por rol mediante transacciones auditadas. Antes de cada cambio valida
@@ -893,6 +1055,31 @@ interrumpe, se puede ejecutar otra vez: conserva valores explícitos y no duplic
 los eventos de roles ya migrados. La transacción sigue limitada a 8 MiB en la
 raíz de RTDB; el comando no habilita la protección de rutas por módulo.
 
+Para desplegar la protección:
+
+1. Haz una copia de seguridad y revisa `npm run permissions:preview`. Corrige
+   roles inexistentes y verifica que existe un gestor activo. Los perfiles
+   configurados explícitamente y las denegaciones existentes se conservan.
+2. Despliega primero versiones compatibles de todos los publicadores de la
+   outbox, comprueba el worker de auditoría y que la raíz RTDB y las operaciones
+   quedan por debajo del límite de 8 MiB.
+3. Ejecuta `npm run permissions:apply -- --apply` contra el entorno previsto.
+   Si se interrumpe, revisa el resultado y vuelve a ejecutarlo.
+4. Despliega el frontend compatible y reinicia coordinadamente las instancias
+   backend con `SECURE_ADMIN_ENABLED=true` y `MODULE_PERMISSIONS_ENABLED=true`.
+   Comprueba las sesiones, perfiles y permisos efectivos antes de dar acceso.
+
+Las pruebas integradas opcionales usan exclusivamente los emuladores locales,
+un proyecto `demo-module-permissions` y datos ficticios. Requieren Java y el CLI
+de Firebase; las reglas permisivas incluidas son solo para esas pruebas:
+
+```sh
+GCLOUD_PROJECT=demo-module-permissions npx firebase-tools emulators:exec \
+  --project demo-module-permissions --config test/fixtures/firebase-emulator.json \
+  --only database,firestore \
+  'RUN_MODULE_EMULATOR_TEST=true node --test test/auth/modulePermissionsEmulator.test.js'
+```
+
 La autenticación usa una caché en memoria independiente por proceso, limitada a
 500 sesiones y 30 segundos desde el inicio de su validación, sin superar la
 caducidad de la sesión. La clave es el hash del token; no se guardan tokens en
@@ -900,11 +1087,19 @@ claro ni resultados inválidos. Las validaciones simultáneas de la misma sesió
 comparten la lectura cuando hay capacidad. El cierre de sesión invalida la caché
 local; las demás instancias no reciben esa invalidación. Una revocación o un
 cambio de contraseña, estado, rol o permisos puede tardar hasta 30 segundos en
-reflejarse, incluso en rutas de administración y monitorización. Los cambios
-de rol y de permisos por rol invalidan la caché del proceso que los tramita,
+reflejarse en otras instancias, incluso en rutas de administración y monitorización.
+Los cambios propios de nombre, avatar o contraseña, la recuperación de contraseña
+y los cambios seguros de usuarios y roles invalidan toda la caché de autenticación
+del proceso que los tramita, incluso ante fallos ambiguos; las siguientes
+peticiones de sus otras sesiones tendrán que volver a validar en Firebase. Los cambios
+heredados de rol y de permisos por rol también invalidan la caché local,
 pero no la de otras instancias. Las peticiones
 ya en curso pueden terminar después. Un fallo de base de datos en una nueva
 validación se comunica como error, sin reutilizar una entrada caducada.
+Con permisos por módulo, cada pestaña visible vuelve a consultar su sesión como
+máximo una vez por minuto y comprueba la página activa; esto añade hasta una
+petición por minuto y pestaña visible y puede implicar lecturas de autenticación.
+El menú y la página pueden tardar ese intervalo adicional en reflejar un cambio.
 `CACHE_ENABLED=false` también desactiva esta caché y las lecturas compartidas.
 Sus estadísticas son independientes de las de la caché compartida.
 

@@ -5,7 +5,8 @@ const { hashPassword } = require("../services/passwordService");
 const { validateName, validateEmail, validateNewPassword } = require("../services/userInputValidation");
 const { calculateEffectivePermissions } = require("./effectivePermissions");
 const {
-    fail, isPermissionManager, validateManagerContext, requirePermissionManager, requireManageableProfile
+    fail, isPermissionManager, validateManagerContext, requirePermissionManager, requireManageableProfile,
+    permissionsForProfile
 } = require("./authorizationChecks");
 
 function validateRoleId(roleId) {
@@ -41,7 +42,9 @@ async function updateUserModuleExceptions({ actorId, actorTokenHash, actorSessio
                 calculateEffectivePermissions({}, before);
                 const beforeJson = JSON.stringify(Object.fromEntries(Object.entries(before).sort(([a], [b]) => a.localeCompare(b))));
                 const afterJson = JSON.stringify(normalized);
-                if (beforeJson === afterJson) return { unchanged: true, result: { userId, exceptions: normalized } };
+                if (beforeJson === afterJson) return {
+                    unchanged: true, result: { userId, exceptions: normalized, effectivePermissions: permissionsForProfile(current, roles) }
+                };
                 const updated = { ...current, permissionExceptions: normalized, updatedAt: new Date().toISOString() };
                 requireManageableProfile(actor, roles, updated);
                 const stillHasManager = Object.entries(users).some(([id, profile]) =>
@@ -50,7 +53,7 @@ async function updateUserModuleExceptions({ actorId, actorTokenHash, actorSessio
                 if (!stillHasManager) fail("No se puede dejar el sistema sin administradores de permisos.", 409);
                 return {
                     value: updated,
-                    result: { userId, exceptions: normalized },
+                    result: { userId, exceptions: normalized, effectivePermissions: permissionsForProfile(updated, roles) },
                     auditDetails: { permissionsBefore: beforeJson, permissionsAfter: afterJson }
                 };
             }
@@ -130,7 +133,8 @@ async function createManagedUser({
                         firstName: name, lastName: surname, email: normalizedEmail, profileImage: "",
                         roleId, isActive, passwordHash, sessionVersion: 0, createdAt: now, updatedAt: now
                     },
-                    result: { userId }
+                    result: { userId },
+                    auditDetails: { roleAfter: roleId, result: "success" }
                 };
             }
         });

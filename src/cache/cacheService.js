@@ -1,4 +1,5 @@
 const DEFAULT_MAX_ENTRIES = 500;
+const DEFAULT_MAX_CONCURRENT_LOADS = 500;
 
 function assertKey(key) {
     if (typeof key !== "string" || key.length === 0) {
@@ -18,16 +19,22 @@ function isolate(value) {
 }
 
 class CacheService {
-    constructor({ enabled = true, maxEntries = DEFAULT_MAX_ENTRIES, now = () => Date.now() } = {}) {
+    constructor({ enabled = true, maxEntries = DEFAULT_MAX_ENTRIES,
+        maxConcurrentLoads = DEFAULT_MAX_CONCURRENT_LOADS, now = () => Date.now() } = {}) {
         if (!Number.isInteger(maxEntries) || maxEntries < 1) {
             throw new RangeError("maxEntries debe ser un entero positivo.");
         }
+        if (!Number.isInteger(maxConcurrentLoads) || maxConcurrentLoads < 1) {
+            throw new RangeError("maxConcurrentLoads debe ser un entero positivo.");
+        }
         this.enabled = Boolean(enabled);
         this.maxEntries = maxEntries;
+        this.maxConcurrentLoads = maxConcurrentLoads;
+        this.activeLoads = 0;
         this.now = now;
         this.entries = new Map(); // el orden de inserción actúa como LRU: el primero es el menos usado
         this.loads = new Map(); // clave -> carga en curso; invalidar la elimina para que su resultado no se guarde
-        this.counters = { hits: 0, misses: 0, loads: 0, errors: 0, expirations: 0, invalidations: 0, evictions: 0 };
+        this.counters = { hits: 0, misses: 0, loads: 0, errors: 0, expirations: 0, invalidations: 0, evictions: 0, overloads: 0 };
     }
 
     get(key) {
@@ -89,8 +96,13 @@ class CacheService {
 
         let load = this.loads.get(key);
         if (!load) {
+            if (this.activeLoads >= this.maxConcurrentLoads) {
+                this.counters.overloads += 1;
+                throw Object.assign(new Error("Demasiadas consultas de caché en curso. Inténtalo de nuevo."), { statusCode: 503 });
+            }
             load = { promise: null };
             this.loads.set(key, load);
+            this.activeLoads += 1;
             this.counters.loads += 1;
             load.promise = (async () => loader())().then(
                 (value) => {
@@ -106,7 +118,7 @@ class CacheService {
                     this.counters.errors += 1;
                     throw error;
                 }
-            );
+            ).finally(() => { this.activeLoads -= 1; });
         }
         return isolate(await load.promise);
     }
@@ -146,7 +158,8 @@ class CacheService {
     }
 
     stats() {
-        return { enabled: this.enabled, size: this.entries.size, maxEntries: this.maxEntries, ...this.counters };
+        return { enabled: this.enabled, size: this.entries.size, maxEntries: this.maxEntries,
+            activeLoads: this.activeLoads, maxConcurrentLoads: this.maxConcurrentLoads, ...this.counters };
     }
 }
 

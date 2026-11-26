@@ -83,6 +83,7 @@ test("role changes atomically record actor and previous and new permissions", as
     assert.deepEqual(h.root.unrelated, { keep: true });
     const [event] = Object.values(h.root.auditOutbox);
     assert.equal(event.action, "role.permissions.updated");
+    assert.equal(event.result, "success");
     assert.equal(event.actorId, "actor");
     assert.equal(event.targetId, "editor");
     assert.deepEqual(JSON.parse(event.permissionsBefore), ["app:access", "users:manage"]);
@@ -183,8 +184,28 @@ test("role audit rejects conflicting permission details without acknowledging th
     const worker = new AuditOutboxWorker({
         getRealtimeDatabase: () => h.database, getFirestoreDatabase: () => firestore
     });
+
     await assert.rejects(worker.flush(), /Conflicto/);
     assert.ok(h.root.auditOutbox[id]);
+});
+
+test("the worker publishes legacy permission events and rejects invalid results", async () => {
+    const h = harness({ editor: { name: "Editor", permissions: { "app:access": true } } });
+    await h.service.updateRolePermissions("editor", [], "actor");
+    const [id, event] = Object.entries(h.root.auditOutbox)[0];
+    const events = new Map();
+    const firestore = { collection: () => ({ doc: (key) => ({
+        async create(value) { events.set(key, structuredClone(value)); }
+    }) }) };
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database, getFirestoreDatabase: () => firestore });
+    event.result = "denied";
+    await assert.rejects(worker.flush(), /no válido/);
+    assert.equal(events.size, 0);
+    assert.ok(h.root.auditOutbox[id]);
+    delete event.result;
+    await worker.flush();
+    assert.equal(events.get(id).result, undefined);
+    assert.equal(Object.keys(h.root.auditOutbox).length, 0);
 });
 
 test("role permissions controller passes the authenticated actor to the service", async () => {

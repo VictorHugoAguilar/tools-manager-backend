@@ -42,9 +42,9 @@ function rolePermissions(role) {
 function auditDetails(before, after) {
     return {
         permissionsBefore: JSON.stringify(before ? rolePermissions(before) : []),
-        permissionsAfter: JSON.stringify(rolePermissions(after)),
+        permissionsAfter: JSON.stringify(after ? rolePermissions(after) : []),
         activeBefore: before ? before.active !== false : false,
-        activeAfter: after.active !== false
+        activeAfter: after ? after.active !== false : false
     };
 }
 
@@ -181,4 +181,33 @@ async function deactivatePermissionRole(context) {
     });
 }
 
-module.exports = { createPermissionRole, updatePermissionRole, updateLegacyRolePermissions, deactivatePermissionRole };
+async function activatePermissionRole(context) {
+    return transactRole(context, "role.profile.activated", (current, roles, root, actor) => {
+        if (!current) return null;
+        if ((actor.roleId || "user") === context.roleId) fail("No puedes modificar tu propio perfil.", 409);
+        requireDelegablePermissions(actor, roles, rolePermissions(current));
+        if (current.active !== false) return { unchanged: true, result: { id: context.roleId, ...current } };
+        const updated = { ...current, active: true, updatedAt: new Date().toISOString(), updatedBy: context.actorId };
+        requireManageableAssignments(actor, roles, root, context.roleId, updated);
+        return { value: updated, result: { id: context.roleId, ...updated }, auditDetails: auditDetails(current, updated) };
+    });
+}
+
+async function deletePermissionRole(context) {
+    return transactRole(context, "role.profile.deleted", (current, roles, root, actor) => {
+        if (!current) return null;
+        if ((actor.roleId || "user") === context.roleId) fail("No puedes eliminar tu propio perfil.", 409);
+        requireDelegablePermissions(actor, roles, rolePermissions(current));
+        if (["admin", "user"].includes(context.roleId)) fail("No se puede eliminar un perfil predeterminado.", 409);
+        if (current.active !== false) fail("Desactiva el perfil antes de eliminarlo.", 409);
+        if (Object.values(root.authUsers || {}).some((profile) => (profile?.roleId || "user") === context.roleId)) {
+            fail("El perfil está asignado a usuarios.", 409);
+        }
+        return { value: null, result: true, auditDetails: auditDetails(current, null) };
+    });
+}
+
+module.exports = {
+    createPermissionRole, updatePermissionRole, updateLegacyRolePermissions,
+    deactivatePermissionRole, activatePermissionRole, deletePermissionRole
+};

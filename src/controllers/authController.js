@@ -15,6 +15,7 @@ const {
     SESSION_TTL_MS,
     createSession,
     deleteSession,
+    clearAuthenticationCache,
     consumePasswordReset,
     completeAuditedPasswordReset,
     storePasswordReset
@@ -244,11 +245,13 @@ const controller = {
             }
             const reset = await consumePasswordReset(token);
             if (!reset) throw createHttpError("El enlace de recuperación no es válido o ha caducado.", 400);
-            const profile = await updatePasswordHash(
-                reset.uid,
-                await hashPassword(password),
-                reset.sessionVersion
-            );
+            const passwordHash = await hashPassword(password);
+            let profile;
+            try {
+                profile = await updatePasswordHash(reset.uid, passwordHash, reset.sessionVersion);
+            } finally {
+                clearAuthenticationCache();
+            }
             if (!profile) throw createHttpError("El enlace de recuperación no es válido o ha caducado.", 400);
             return res.json({ message: "La contraseña se ha actualizado. Ya puedes iniciar sesión." });
         })

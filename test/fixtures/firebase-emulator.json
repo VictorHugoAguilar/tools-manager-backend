@@ -1,0 +1,18 @@
+{
+  "database": {
+    "rules": "database-emulator.rules.json"
+  },
+  "emulators": {
+    "database": {
+      "host": "127.0.0.1",
+      "port": 19091
+    },
+    "firestore": {
+      "host": "127.0.0.1",
+      "port": 19092
+    },
+    "ui": {
+      "enabled": false
+    }
+  }
+}

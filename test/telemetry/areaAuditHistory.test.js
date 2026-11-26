@@ -5,6 +5,10 @@ const sessions = require("../../src/services/authSessionService");
 const original = sessions.resolveSession;
 sessions.resolveSession = async (token) => token === "monitoring"
     ? { profile: { id: "reader", permissions: ["monitoring:app"] } }
+    : token === "manager" ? { profile: { id: "manager", permissions: [
+        "monitoring:app", "users:manage", "roles:manage", "app:access", "module:inventory"
+    ] } }
+    : token === "limited" ? { profile: { id: "manager", permissions: ["monitoring:app", "users:manage", "roles:manage"] } }
     : token === "tracing" ? { profile: { id: "reader", permissions: ["tracing:app"] } } : null;
 const { createMonitoringRouter } = require("../../src/routes/monitoringRoutes");
 test.after(() => { sessions.resolveSession = original; });
@@ -59,5 +63,63 @@ test("area histories authorize monitoring, audit before reading and merge bounde
         fail = true;
         assert.equal((await fetch(`${base}/drawing`, options("monitoring"))).status, 500);
         assert.deepEqual(calls.map((call) => call[0]), ["audit"]);
+    } finally { await new Promise((resolve) => server.close(resolve)); }
+});
+
+test("identity history includes permission changes and restricts their details to managers", async () => {
+    const calls = [];
+    const records = [
+        { action: "user.permissions.updated", actorId: "actor", targetId: "user",
+            occurredAt: "2026-02-02T00:00:00.000Z", permissionsBefore: "{}",
+            permissionsAfter: '{"module:inventory":"deny"}', result: "success", secret: "not returned" },
+        { action: "role.profile.updated", actorId: "actor", targetId: "editor",
+            occurredAt: "2026-02-01T00:00:00.000Z", permissionsBefore: '["app:access"]',
+            permissionsAfter: '["app:access","module:inventory"]', activeBefore: true, activeAfter: true },
+        { action: "user.role.updated", actorId: "actor", targetId: "user",
+            occurredAt: "2026-01-31T00:00:00.000Z", roleBefore: "user", roleAfter: "editor", result: "success" }
+    ];
+    const db = { collection: () => ({
+        doc: () => ({ create: async () => {} }),
+        where(_field, _op, actions) {
+            calls.push(actions);
+            return { orderBy() { return this; }, limit() { return this; },
+                async get() { return { docs: records.filter((record) => actions.includes(record.action))
+                    .map((record, index) => ({ id: `event-${index}`, data: () => record })) }; } };
+        }
+    }) };
+    const app = express();
+    app.use(createMonitoringRouter({ getDatabase: () => db }));
+    app.use((_error, _req, res, _next) => res.status(500).end());
+    const server = app.listen(0);
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${server.address().port}/audit-history/identity`;
+    const request = (token) => fetch(url, { headers: { cookie: `tm_session=${token}` } });
+    try {
+        const restricted = await (await request("monitoring")).json();
+        assert.equal(restricted.detailsRestricted, true);
+        assert.equal(restricted.events.length, 3);
+        assert.ok(restricted.events.every((event) => event.details === undefined));
+        assert.equal(restricted.events[0].result, "success");
+        assert.ok(calls.flat().includes("role.profile.activated"));
+        assert.ok(calls.flat().includes("role.profile.deleted"));
+        const manager = await (await request("manager")).json();
+        assert.equal(manager.detailsRestricted, false);
+        assert.deepEqual(manager.events[0].details, {
+            permissionsBefore: {}, permissionsAfter: { "module:inventory": "deny" }
+        });
+        assert.deepEqual(manager.events[1].details, {
+            activeBefore: true, activeAfter: true,
+            permissionsBefore: ["app:access"], permissionsAfter: ["app:access", "module:inventory"]
+        });
+        assert.deepEqual(manager.events[2].details, { roleBefore: "user", roleAfter: "editor" });
+        assert.equal(manager.events[1].result, undefined);
+        assert.doesNotMatch(JSON.stringify(manager), /not returned/);
+        const limited = await (await request("limited")).json();
+        assert.equal(limited.detailsRestricted, true);
+        assert.equal(limited.events[0].details, undefined);
+        assert.equal(limited.events[1].details, undefined);
+        assert.deepEqual(limited.events[2].details, { roleBefore: "user", roleAfter: "editor" });
+        records[0].permissionsAfter = "invalid";
+        assert.equal((await request("manager")).status, 500);
     } finally { await new Promise((resolve) => server.close(resolve)); }
 });

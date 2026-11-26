@@ -19,6 +19,10 @@ const { deleteImageByUrl } = require("../services/toolImageStorageService");
 const { updateUserAvatar } = require("../services/userAvatarService");
 const { clearAuthenticationCache } = require("../services/authSessionService");
 const { validateName, validateEmail } = require("../services/userInputValidation");
+const { NAVIGATION } = require("../permissions/moduleCatalog");
+const {
+    getNavigationPreferences, setNavigationPreference, resetNavigationPreferences
+} = require("../services/navigationPreferencesService");
 function httpError(message, statusCode) {
     return Object.assign(new Error(message), { statusCode });
 }
@@ -37,6 +41,27 @@ function validateRoleId(value) {
 const userController = {
     getMe: (req, res) => res.json({ user: getPublicUser(req.authUser) }),
 
+    getNavigation: handle(async (req, res) => {
+        const preferences = await getNavigationPreferences(req.authUser.id);
+        res.set("Cache-Control", "no-store");
+        return res.json({ navigation: NAVIGATION, preferences });
+    }),
+
+    updateNavigation: handle(async (req, res) => {
+        const item = NAVIGATION.find((entry) => entry.id === req.params.id && entry.active);
+        if (!item || !req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+            Object.keys(req.body).length !== 1 || typeof req.body.visible !== "boolean") {
+            throw httpError("Preferencia de navegación no válida.", 400);
+        }
+        await setNavigationPreference(req.authUser.id, item.id, req.body.visible);
+        return res.status(204).send();
+    }),
+
+    resetNavigation: handle(async (req, res) => {
+        await resetNavigationPreferences(req.authUser.id);
+        return res.status(204).send();
+    }),
+
     updateMe: handle(async (req, res) => {
         const allowed = new Set(["firstName", "lastName"]);
         if (Object.keys(req.body || {}).some((key) => !allowed.has(key))) {
@@ -46,9 +71,14 @@ const userController = {
         if (Object.hasOwn(req.body || {}, "firstName")) changes.firstName = validateName(req.body.firstName, "El nombre");
         if (Object.hasOwn(req.body || {}, "lastName")) changes.lastName = validateName(req.body.lastName, "El apellido");
         if (!Object.keys(changes).length) throw httpError("No hay cambios para guardar.", 400);
-        const profile = await updateProfile(req.authUser.id, changes, {
-            self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
-        });
+        let profile;
+        try {
+            profile = await updateProfile(req.authUser.id, changes, {
+                self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
+            });
+        } finally {
+            clearAuthenticationCache();
+        }
         if (!profile) throw httpError("Usuario no encontrado.", 404);
         return res.json({ user: getPublicUser(await getProfileWithPermissions(req.authUser.id)) });
     }),
@@ -63,18 +93,29 @@ const userController = {
         if (!currentHash || !await verifyPassword(currentPassword, currentHash)) {
             throw httpError("La contraseña actual no es correcta.", 401);
         }
-        const updated = await updatePasswordHash(req.authUser.id, await hashPassword(newPassword), undefined, {
-            self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
-        });
+        const passwordHash = await hashPassword(newPassword);
+        let updated;
+        try {
+            updated = await updatePasswordHash(req.authUser.id, passwordHash, undefined, {
+                self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
+            });
+        } finally {
+            clearAuthenticationCache();
+        }
         if (!updated) throw httpError("Usuario no encontrado.", 404);
         await issueSession(res, req.authUser.id);
         return res.json({ message: "La contraseña se ha actualizado correctamente." });
     }),
 
     uploadMyAvatar: handle(async (req, res) => {
-        const profile = await updateUserAvatar(req.authUser.id, req.file, {
-            self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
-        });
+        let profile;
+        try {
+            profile = await updateUserAvatar(req.authUser.id, req.file, {
+                self: true, actorId: req.authUser.id, sessionVersion: req.authUser.sessionVersion
+            });
+        } finally {
+            clearAuthenticationCache();
+        }
         return res.json({ user: getPublicUser(await getProfileWithPermissions(profile.id)) });
     }),
 

@@ -55,5 +55,5 @@ function requireManageableProfile(actor, roles, profile) {
 
 module.exports = {
     fail, isPermissionManager, validateManagerContext, requirePermissionManager,
-    requireDelegablePermissions, requireManageableProfile
+    requireDelegablePermissions, requireManageableProfile, permissionsForProfile
 };

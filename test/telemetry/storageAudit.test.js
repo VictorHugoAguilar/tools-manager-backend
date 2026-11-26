@@ -78,9 +78,12 @@ test("box, product and shelf settings changes are atomic, sanitized and publisha
     assert.deepEqual(db.data.unrelated, { kept: true });
     const events = Object.values(db.data.auditOutbox);
     assert.equal(events.length, 11);
-    assert.doesNotMatch(JSON.stringify(events), /secret|private|edited|updated-product|box-image-url/);
+    assert.doesNotMatch(JSON.stringify(events.filter((event) => event.auditScope === "boxes")),
+        /secret|private|edited|updated-product|box-image-url/);
     assert.equal(events.find((item) => item.action === "box.product.created").boxId, "generated");
     assert.equal(events.find((item) => item.action === "workshop.category.created").categoryId, "generated");
+    assert.deepEqual(JSON.parse(events.find((item) => item.action === "workshop.category.deleted").changesBefore),
+        { name: "private-category" });
     const written = [];
     const worker = new AuditOutboxWorker({
         getRealtimeDatabase: () => db,

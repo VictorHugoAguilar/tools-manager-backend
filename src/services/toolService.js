@@ -316,9 +316,10 @@ async function changeLocation(id, location, actorId) {
         });
     }
     const result = await runTransaction(ref(getDatabaseInstance(), `tools/${id}`), (current) =>
-        current ? { ...current, location } : undefined
+        current ? { ...current, location } : null
     );
-    return result.committed ? { ...result.snapshot.val(), id } : null;
+    const updated = result.snapshot.val();
+    return result.committed && updated ? { ...updated, id } : null;
 }
 
 async function changeImageUrl(id, urlSrc, actorId) {

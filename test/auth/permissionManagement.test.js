@@ -124,6 +124,7 @@ test("exceptions and sanitized audit are committed atomically and can be publish
     assert.equal(h.root.authUsers.user.passwordHash, "private-hash");
     const [event] = Object.values(h.root.auditOutbox);
     assert.equal(event.action, "user.permissions.updated");
+    assert.equal(event.result, "success");
     assert.deepEqual(JSON.parse(event.permissionsBefore), {});
     assert.deepEqual(JSON.parse(event.permissionsAfter), result.exceptions);
     assert.doesNotMatch(JSON.stringify(event), /private-hash|example\.test/);
@@ -200,6 +201,7 @@ test("role assignment and its sanitized audit are committed atomically", async (
     assert.equal(h.root.authUsers.user.passwordHash, "private-hash");
     const [event] = Object.values(h.root.auditOutbox);
     assert.equal(event.action, "user.role.updated");
+    assert.equal(event.result, "success");
     assert.equal(event.roleBefore, "user");
     assert.equal(event.roleAfter, "admin");
     assert.doesNotMatch(JSON.stringify(event), /private-hash|example\.test/);
@@ -261,8 +263,18 @@ test("managed account creation and password reset atomically audit without secre
     assert.equal(h.root.authUsers.user.passwordHash, "derived-hash");
     const events = Object.values(h.root.auditOutbox);
     assert.deepEqual(events.map((event) => event.action), ["user.created", "user.password.reset"]);
+    assert.equal(events[0].result, "success");
+    assert.equal(events[0].roleAfter, h.root.authUsers.new.roleId);
     assert.doesNotMatch(JSON.stringify(events), /Password123|derived-hash|example\.test|Lovelace/);
     assert.equal(h.invalidations(), 2);
+    const written = new Map();
+    const firestore = { collection: () => ({ doc: (id) => ({
+        async create(event) { written.set(id, structuredClone(event)); }
+    }) }) };
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database, getFirestoreDatabase: () => firestore });
+    await worker.flush();
+    assert.equal(written.get(events[0].eventId).roleAfter, h.root.authUsers.new.roleId);
+    assert.equal(written.get(events[0].eventId).result, "success");
 });
 
 test("delegation rejects permissions the manager lacks, including inactive users", async () => {

@@ -38,9 +38,7 @@ function collectionRef(collection) {
     return ref(getDatabaseInstance(), `workshopStorage/${collection}`);
 }
 
-function serializeCollection(collection, snapshot) {
-    const value = snapshot.val() || {};
-
+function serializeCollectionValue(collection, value) {
     return Object.entries(value).map(([id, entity]) => ({
         id,
         ...entity,
@@ -49,7 +47,8 @@ function serializeCollection(collection, snapshot) {
 }
 
 async function findCollection(collection) {
-    return serializeCollection(collection, await get(collectionRef(collection)));
+    const snapshot = await get(collectionRef(collection));
+    return serializeCollectionValue(collection, snapshot.val() || {});
 }
 
 async function findEntity(collection, id) {
@@ -62,17 +61,14 @@ async function findEntity(collection, id) {
 }
 
 async function readAll() {
-    const entries = await Promise.all(COLLECTIONS.map(async (collection) => [
-        collection,
-        await findCollection(collection)
+    const snapshot = await get(ref(getDatabaseInstance(), "workshopStorage"));
+    const storage = snapshot.val() || {};
+    return Object.fromEntries(COLLECTIONS.map((collection) => [
+        collection, serializeCollectionValue(collection, storage[collection] || {})
     ]));
-
-    return Object.fromEntries(entries);
 }
 
-// Las cinco colecciones se cachean juntas porque forman una única instantánea lógica
-// (las relaciones entre estante, nivel, organizador, hueco y material deben ser coherentes).
-// searchMaterials trabaja en memoria sobre esa misma instantánea, por lo que no necesita claves propias.
+// La lectura del nodo padre obtiene las cinco colecciones de una misma instantánea.
 async function findAll() {
     return cache.getOrLoad(cacheKeys.workshopAll(), readAll, cacheConfig.ttlMs.workshop);
 }

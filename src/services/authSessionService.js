@@ -125,23 +125,27 @@ async function completeAuditedPasswordReset(token, passwordHash) {
     const reset = snapshot.val();
     if (!reset || typeof reset.uid !== "string" || !reset.uid ||
         !Number.isFinite(reset.expiresAt) || reset.expiresAt <= Date.now()) return null;
-    return transactAdminUser({
-        id: reset.uid, actorId: reset.uid, action: "user.password.recovered",
-        change: (current, _profiles, root) => {
-            const latest = root.authPasswordResets?.[tokenHash];
-            if (!latest || latest.uid !== reset.uid ||
-                !Number.isFinite(latest.expiresAt) || latest.expiresAt <= Date.now() ||
-                !current || latest.sessionVersion === undefined ||
-                (Number(current.sessionVersion) || 0) !== latest.sessionVersion) return null;
-            const updated = {
-                ...current, passwordHash,
-                sessionVersion: (Number(current.sessionVersion) || 0) + 1,
-                updatedAt: new Date().toISOString()
-            };
-            delete root.authPasswordResets[tokenHash];
-            return { value: updated, result: true };
-        }
-    });
+    try {
+        return await transactAdminUser({
+            id: reset.uid, actorId: reset.uid, action: "user.password.recovered",
+            change: (current, _profiles, root) => {
+                const latest = root.authPasswordResets?.[tokenHash];
+                if (!latest || latest.uid !== reset.uid ||
+                    !Number.isFinite(latest.expiresAt) || latest.expiresAt <= Date.now() ||
+                    !current || latest.sessionVersion === undefined ||
+                    (Number(current.sessionVersion) || 0) !== latest.sessionVersion) return null;
+                const updated = {
+                    ...current, passwordHash,
+                    sessionVersion: (Number(current.sessionVersion) || 0) + 1,
+                    updatedAt: new Date().toISOString()
+                };
+                delete root.authPasswordResets[tokenHash];
+                return { value: updated, result: true };
+            }
+        });
+    } finally {
+        clearAuthenticationCache();
+    }
 }
 
 module.exports = {

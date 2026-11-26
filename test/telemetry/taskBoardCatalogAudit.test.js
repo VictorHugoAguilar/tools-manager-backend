@@ -239,6 +239,8 @@ test("board tasks and comments are audited atomically without their content", as
         "task_board.comment.deleted", "task_board.task.deleted"
     ]);
     assert.ok(events.every((event) => event.actorId === actor.id));
+    assert.ok(events.filter((event) => event.action.startsWith("task_board.comment."))
+        .every((event) => event.taskId === first.id && event.targetId === comment.id));
     assert.doesNotMatch(JSON.stringify(events), /secret|private|description/i);
     const published = [];
     const worker = new AuditOutboxWorker({
@@ -276,6 +278,7 @@ test("attachment references and retained files are recorded atomically without d
     assert.deepEqual(Object.values(h.root.auditOutbox).map((event) => event.action), [
         "task_board.attachment.created", "task_board.attachment.deleted"
     ]);
+    assert.ok(Object.values(h.root.auditOutbox).every((event) => event.taskId === "task"));
     h.root.taskBoard.tasks.task.attachments = { next: { path: "another/path" } };
     assert.equal(await h.board.deleteTask("task", actor), true);
     assert.equal(h.root.retainedTaskBoardAttachments.next.path, "another/path");
@@ -288,6 +291,21 @@ test("attachment references and retained files are recorded atomically without d
     await worker.flush();
     assert.equal(published.length, 3);
     assert.equal(Object.keys(h.root.auditOutbox).length, 0);
+});
+
+test("legacy board comment events without a task link remain publishable", async () => {
+    const eventId = "legacy-event";
+    const event = { schemaVersion: 1, eventId, action: "task_board.comment.created", actorId: "actor",
+        targetId: "comment", occurredAt: "2026-01-01T00:00:00.000Z" };
+    const h = harness({ auditOutbox: { [eventId]: event } });
+    const published = [];
+    const worker = new AuditOutboxWorker({
+        getRealtimeDatabase: () => h.database,
+        getFirestoreDatabase: () => ({ collection: () => ({ doc: () => ({ create: async (value) => published.push(value) }) }) })
+    });
+    await worker.flush();
+    assert.deepEqual(published, [event]);
+    assert.deepEqual(h.root.auditOutbox, {});
 });
 
 test("attachment removal retries use the latest reference and reject missing paths", async () => {
@@ -303,6 +321,13 @@ test("attachment removal retries use the latest reference and reject missing pat
     assert.ok(h.root.taskBoard.tasks.task.attachments.bad);
     assert.equal(Object.keys(h.root.auditOutbox).length, count);
     assert.deepEqual(h.deletedFiles, []);
+});
+
+test("invalid attachment identifiers are rejected without emitting an audit event", async () => {
+    const h = harness({ taskBoard: { tasks: { task: { attachments: {} } } } }, true);
+    await assert.rejects(h.board.removeAttachment("task/other", "attachment", actor), { statusCode: 400 });
+    await assert.rejects(h.board.removeAttachment("task", "bad.id", actor), { statusCode: 400 });
+    assert.equal(h.root.auditOutbox, undefined);
 });
 
 test("failed audited upload confirmation retains the file without emitting an event", async () => {

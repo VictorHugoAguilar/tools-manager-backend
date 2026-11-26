@@ -10,7 +10,8 @@ const {
 } = require("../permissions/permissionManagement");
 const { calculateEffectivePermissions } = require("../permissions/effectivePermissions");
 const {
-    updateLegacyRolePermissions, createPermissionRole, updatePermissionRole, deactivatePermissionRole
+    updateLegacyRolePermissions, createPermissionRole, updatePermissionRole, deactivatePermissionRole,
+    activatePermissionRole, deletePermissionRole
 } = require("../permissions/roleManagement");
 
 function handle(handler) {
@@ -156,6 +157,16 @@ const secureAdminController = {
         return role ? res.json({ role: publicRole(role) }) : res.status(404).json({ message: "Rol no encontrado." });
     }),
 
+    activateRole: handle(async (req, res) => {
+        const role = await activatePermissionRole({ ...context(req), roleId: req.params.roleId });
+        return role ? res.json({ role: publicRole(role) }) : res.status(404).json({ message: "Rol no encontrado." });
+    }),
+
+    deleteRole: handle(async (req, res) => {
+        const removed = await deletePermissionRole({ ...context(req), roleId: req.params.roleId });
+        return removed ? res.status(204).send() : res.status(404).json({ message: "Rol no encontrado." });
+    }),
+
     getUserExceptions: handle(async (req, res) => {
         const user = await getProfileWithPermissions(req.params.id);
         if (!user) return res.status(404).json({ message: "Usuario no encontrado o con rol inactivo." });
@@ -166,7 +177,7 @@ const secureAdminController = {
         const exceptions = snapshot.val() ?? {};
         calculateEffectivePermissions({}, exceptions);
         res.set("Cache-Control", "no-store");
-        return res.json({ exceptions });
+        return res.json({ exceptions, user: getPublicUser(user) });
     }),
 
     updateUserExceptions: handle(async (req, res) => {
@@ -174,7 +185,8 @@ const secureAdminController = {
         const result = await updateUserModuleExceptions({
             ...context(req), userId: req.params.id, exceptions: req.body.exceptions
         });
-        return result ? res.json({ exceptions: result.exceptions }) : res.status(404).json({ message: "Usuario no encontrado." });
+        return result ? res.json({ exceptions: result.exceptions, effectivePermissions: result.effectivePermissions })
+            : res.status(404).json({ message: "Usuario no encontrado." });
     })
 };
 

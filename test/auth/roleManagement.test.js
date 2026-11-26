@@ -82,6 +82,7 @@ test("creating and duplicating profiles commits sanitized audit and preserves th
     assert.equal(h.root.authRoles.editor.extra, "kept");
     const events = Object.values(h.root.auditOutbox);
     assert.deepEqual(events.map((event) => event.action), ["role.profile.created", "role.profile.created"]);
+    assert.ok(events.every((event) => event.result === "success"));
     assert.deepEqual(JSON.parse(events[0].permissionsAfter), ["app:access", "module:storage"]);
     assert.equal(events[0].activeBefore, false);
     assert.equal(events[0].activeAfter, true);
@@ -129,6 +130,91 @@ test("deactivation requires no assigned users and preserves built-in profiles", 
     assert.equal(event.activeAfter, false);
     await h.service.deactivatePermissionRole({ ...h.context, roleId: "editor" });
     assert.equal(Object.keys(h.root.auditOutbox).length, 1);
+});
+
+test("activation rechecks delegated permissions, restores the profile and is idempotently audited", async () => {
+    const h = harness();
+    h.root.authRoles.editor.active = false;
+    const result = await h.service.activatePermissionRole({ ...h.context, roleId: "editor" });
+    assert.equal(result.active, true);
+    assert.equal(result.extra, "kept");
+    const [event] = Object.values(h.root.auditOutbox);
+    assert.equal(event.action, "role.profile.activated");
+    assert.equal(event.activeBefore, false);
+    assert.equal(event.activeAfter, true);
+    assert.deepEqual(JSON.parse(event.permissionsBefore), JSON.parse(event.permissionsAfter));
+    await h.service.activatePermissionRole({ ...h.context, roleId: "editor" });
+    assert.equal(Object.keys(h.root.auditOutbox).length, 1);
+    assert.equal(await h.service.activatePermissionRole({ ...h.context, roleId: "missing" }), null);
+});
+
+test("activation rejects unmanageable roles and users, including on transaction retry", async () => {
+    const h = harness();
+    h.root.authRoles.editor.active = false;
+    h.root.authRoles.editor.permissions["monitoring:app"] = true;
+    await assert.rejects(h.service.activatePermissionRole({ ...h.context, roleId: "editor" }), { statusCode: 403 });
+    delete h.root.authRoles.editor.permissions["monitoring:app"];
+    h.root.authUsers.assigned = { roleId: "editor", permissionExceptions: { "monitoring:app": "allow" } };
+    await assert.rejects(h.service.activatePermissionRole({ ...h.context, roleId: "editor" }), { statusCode: 403 });
+    delete h.root.authUsers.assigned;
+    h.retryWith((root) => { delete root.authSessions[tokenHash]; });
+    await assert.rejects(h.service.activatePermissionRole({ ...h.context, roleId: "editor" }), { statusCode: 401 });
+    assert.equal(h.root.authRoles.editor.active, false);
+    assert.equal(h.root.auditOutbox, undefined);
+});
+
+test("deletion requires an inactive unassigned non-default profile and records a sanitized audit", async () => {
+    const h = harness();
+    await assert.rejects(h.service.deletePermissionRole({ ...h.context, roleId: "editor" }), { statusCode: 409 });
+    await assert.rejects(h.service.deletePermissionRole({ ...h.context, roleId: "admin" }), { statusCode: 409 });
+    h.root.authRoles.user.active = false;
+    await assert.rejects(h.service.deletePermissionRole({ ...h.context, roleId: "user" }), { statusCode: 409 });
+    h.root.authRoles.editor.active = false;
+    h.root.authUsers.assigned = { roleId: "editor", isActive: false };
+    await assert.rejects(h.service.deletePermissionRole({ ...h.context, roleId: "editor" }), { statusCode: 409 });
+    delete h.root.authUsers.assigned;
+    assert.equal(await h.service.deletePermissionRole({ ...h.context, roleId: "editor" }), true);
+    assert.equal(h.root.authRoles.editor, undefined);
+    const [event] = Object.values(h.root.auditOutbox);
+    assert.equal(event.action, "role.profile.deleted");
+    assert.deepEqual(JSON.parse(event.permissionsBefore), ["app:access", "module:inventory"]);
+    assert.deepEqual(JSON.parse(event.permissionsAfter), []);
+    assert.equal(event.activeBefore, false);
+    assert.equal(event.activeAfter, false);
+    assert.doesNotMatch(JSON.stringify(event), /Editor|kept/);
+    assert.equal(await h.service.deletePermissionRole({ ...h.context, roleId: "editor" }), null);
+});
+
+test("deletion rechecks assignments and delegation when the transaction retries", async () => {
+    for (const [change, statusCode] of [
+        [(root) => { root.authUsers.assigned = { roleId: "editor", isActive: false }; }, 409],
+        [(root) => { root.authRoles.admin.permissions["module:inventory"] = false; }, 403],
+        [(root) => { root.authRoles.editor.active = true; }, 409]
+    ]) {
+        const h = harness();
+        h.root.authRoles.editor.active = false;
+        h.retryWith(change);
+        await assert.rejects(h.service.deletePermissionRole({ ...h.context, roleId: "editor" }), { statusCode });
+        assert.ok(h.root.authRoles.editor);
+        assert.equal(h.root.auditOutbox, undefined);
+    }
+});
+
+test("activation and deletion audit events are published by the outbox worker", async () => {
+    const h = harness();
+    h.root.authRoles.editor.active = false;
+    await h.service.activatePermissionRole({ ...h.context, roleId: "editor" });
+    await h.service.deactivatePermissionRole({ ...h.context, roleId: "editor" });
+    await h.service.deletePermissionRole({ ...h.context, roleId: "editor" });
+    const events = new Map();
+    const firestore = { collection: () => ({ doc: (id) => ({
+        async create(event) { events.set(id, structuredClone(event)); }
+    }) }) };
+    const worker = new AuditOutboxWorker({ getRealtimeDatabase: () => h.database, getFirestoreDatabase: () => firestore });
+    await worker.flush();
+    assert.deepEqual([...events.values()].map((event) => event.action).sort(),
+        ["role.profile.activated", "role.profile.deactivated", "role.profile.deleted"].sort());
+    assert.equal(Object.keys(h.root.auditOutbox).length, 0);
 });
 
 test("retries recheck the actor and duplicate the latest source without false audits", async () => {

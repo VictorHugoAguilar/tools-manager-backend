@@ -49,7 +49,30 @@ test("read-only inspection reports affected users and managers without personal 
     assert.equal(result.activeUsers, 3);
     assert.equal(result.missingRoles, 1);
     assert.equal(result.activeManagers, 1);
+    assert.equal(result.fullAccessAdminsAfterMigration, 0);
     assert.equal(result.roles.find((role) => role.id === "user").assignedUsers, 2);
     assert.doesNotMatch(JSON.stringify(result), /private@example|one|two|three|four/);
     assert.throws(() => inspectRolePermissionMigration(roles, { invalid: null }), /usuario/);
+});
+
+test("preview counts only active admin users with full access after migration", () => {
+    const roles = {
+        admin: { permissions: {
+            "app:access": true, "users:manage": true, "roles:manage": true,
+            "monitoring:app": true, "tracing:app": true
+        } }
+    };
+    const profiles = {
+        complete: { roleId: "admin" },
+        denied: { roleId: "admin", permissionExceptions: { "module:inventory": "deny" } },
+        inactive: { roleId: "admin", isActive: false }
+    };
+    assert.equal(inspectRolePermissionMigration(roles, profiles).fullAccessAdminsAfterMigration, 1);
+    assert.equal(roles.admin.permissions["module:inventory"], undefined);
+    delete roles.admin.permissions["monitoring:app"];
+    assert.equal(inspectRolePermissionMigration(roles, profiles).fullAccessAdminsAfterMigration, 0);
+    const preview = inspectRolePermissionMigration(roles, profiles, { grantAdminPermissions: true });
+    assert.equal(preview.fullAccessAdminsAfterMigration, 1);
+    assert.ok(preview.roles[0].addedPermissions.includes('monitoring:app'));
+    assert.equal(roles.admin.permissions["monitoring:app"], undefined);
 });

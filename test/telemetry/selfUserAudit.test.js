@@ -149,6 +149,7 @@ test("own profile event survives an ambiguous Firestore response and retries ide
 
 test("own profile controllers forward authenticated identity and session version", async () => {
     const calls = [];
+    let invalidations = 0;
     const profile = { id: "user", sessionVersion: 4 };
     const { userController } = loadModuleWithMocks(path.resolve(__dirname, "../../src/controllers/userController.js"), {
         "../services/userService": {
@@ -161,7 +162,8 @@ test("own profile controllers forward authenticated identity and session version
         "../services/passwordService": { hashPassword: async () => "new-hash", verifyPassword: async () => true },
         "../services/userAvatarService": { updateUserAvatar: async (...args) => {
             calls.push(["avatar", args]); return profile;
-        } }
+        } },
+        "../services/authSessionService": { clearAuthenticationCache: () => { invalidations++; } }
     });
     const req = { authUser: profile, body: {}, file: { test: true } };
     const res = { json() { return this; } };
@@ -170,4 +172,30 @@ test("own profile controllers forward authenticated identity and session version
     await userController.uploadMyAvatar(req, res, assert.fail);
     assert.deepEqual(calls.map(([name]) => name), ["profile", "password", "avatar"]);
     for (const [, args] of calls) assert.deepEqual(args.at(-1), self);
+    assert.equal(invalidations, 3);
+});
+
+test("own changes invalidate authentication even when a write fails ambiguously", async () => {
+    let invalidations = 0;
+    const failure = async () => { throw new Error("response lost"); };
+    const { userController } = loadModuleWithMocks(path.resolve(__dirname, "../../src/controllers/userController.js"), {
+        "../services/userService": {
+            updateProfile: failure, updatePasswordHash: failure, getPasswordHash: async () => "old-hash"
+        },
+        "./authController": { validateNewPassword: (value) => value },
+        "../services/passwordService": { hashPassword: async () => "new-hash", verifyPassword: async () => true },
+        "../services/userAvatarService": { updateUserAvatar: failure },
+        "../services/authSessionService": { clearAuthenticationCache: () => { invalidations++; } }
+    });
+    const req = { authUser: { id: "user", sessionVersion: 4 }, file: {}, body: {} };
+    for (const [handler, body] of [
+        ["updateMe", { firstName: "Valid" }],
+        ["changeMyPassword", { currentPassword: "old", newPassword: "new" }],
+        ["uploadMyAvatar", {}]
+    ]) {
+        let error;
+        await userController[handler]({ ...req, body }, {}, (value) => { error = value; });
+        assert.match(error.message, /response lost/);
+    }
+    assert.equal(invalidations, 3);
 });

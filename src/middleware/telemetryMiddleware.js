@@ -32,7 +32,7 @@ function recordApiOutcome(manager, req, res, { traceId, requestId, durationMs })
     const event = { actorId, traceId, requestId, durationMs, method, route, statusCode: res.statusCode };
     if ((res.statusCode === 401 || res.statusCode === 403) && root !== "auth" && API_ROOTS.has(root)) {
         manager.recordAccessDenied?.(event);
-    } else if (ACTION_ROOTS.has(root) && ACTION_METHODS.has(method) && res.statusCode < 500 &&
+    } else if (ACTION_ROOTS.has(root) && root !== "workshop-storage" && ACTION_METHODS.has(method) && res.statusCode < 500 &&
         !route.endsWith("<unmatched>")) {
         manager.recordApiAction?.(event);
     }

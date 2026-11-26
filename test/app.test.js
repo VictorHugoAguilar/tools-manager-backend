@@ -24,3 +24,19 @@ test("createApp registers the root endpoint and tool routes", () => {
     assert.ok(mountedRouters.some((layer) => layer.includes("\\/api\\/todo-list")));
     assert.ok(mountedRouters.some((layer) => layer.includes("\\/api\\/drawing")));
 });
+
+test("module authorization requires secure administration at startup", (t) => {
+    const previousModule = process.env.MODULE_PERMISSIONS_ENABLED;
+    const previousSecure = process.env.SECURE_ADMIN_ENABLED;
+    t.after(() => {
+        if (previousModule === undefined) delete process.env.MODULE_PERMISSIONS_ENABLED;
+        else process.env.MODULE_PERMISSIONS_ENABLED = previousModule;
+        if (previousSecure === undefined) delete process.env.SECURE_ADMIN_ENABLED;
+        else process.env.SECURE_ADMIN_ENABLED = previousSecure;
+    });
+    process.env.MODULE_PERMISSIONS_ENABLED = "true";
+    process.env.SECURE_ADMIN_ENABLED = "false";
+    assert.throws(() => createApp(), /requiere SECURE_ADMIN_ENABLED=true/);
+    process.env.SECURE_ADMIN_ENABLED = "true";
+    assert.ok(createApp());
+});

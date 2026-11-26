@@ -1,31 +1,34 @@
 const { MAX_ROOT_BYTES, transactPermissionRole } = require("../audit/businessOutbox");
 const { inspectRolePermissionMigration, planRolePermissionMigration } = require("./migration");
 
-function validateRoot(root) {
+function validateRoot(root, options) {
     if (!root || typeof root !== "object" || Array.isArray(root)) {
         throw new Error("La base de datos no contiene datos de autenticación válidos.");
     }
     if (Buffer.byteLength(JSON.stringify(root), "utf8") > MAX_ROOT_BYTES) {
         throw new Error("La base supera el límite seguro para la auditoría de negocio.");
     }
-    const inspection = inspectRolePermissionMigration(root.authRoles ?? {}, root.authUsers ?? {});
+    const inspection = inspectRolePermissionMigration(root.authRoles ?? {}, root.authUsers ?? {}, options);
     if (inspection.missingRoles) throw new Error("Hay usuarios con roles inexistentes; corrígelos antes de migrar.");
     if (!inspection.activeManagers) throw new Error("No hay ningún administrador de permisos activo.");
+    if (!inspection.fullAccessAdminsAfterMigration) {
+        throw new Error("Ningún administrador activo tendrá todos los permisos tras la migración; revisa permissions:preview y sus permisos antes de continuar.");
+    }
     return inspection;
 }
 
-async function applyRolePermissionMigration(database) {
+async function applyRolePermissionMigration(database, options = {}) {
     const snapshot = await database.ref().get();
     const root = snapshot.val();
-    validateRoot(root);
-    const roleIds = Object.keys(planRolePermissionMigration(root.authRoles ?? {})).sort();
+    validateRoot(root, options);
+    const roleIds = Object.keys(planRolePermissionMigration(root.authRoles ?? {}, options)).sort();
     const updatedRoles = [];
     for (const id of roleIds) {
         const result = await transactPermissionRole({
             id, database, actorId: "system:module-permissions-migration", action: "role.profile.updated",
             change: (current, roles, latestRoot) => {
-                validateRoot(latestRoot);
-                const plan = planRolePermissionMigration(roles);
+                validateRoot(latestRoot, options);
+                const plan = planRolePermissionMigration(roles, options);
                 const additions = Object.hasOwn(plan, id) ? plan[id] : null;
                 if (!current || !additions) return { unchanged: true, result: false };
                 const before = Object.keys(current.permissions || {}).filter((key) => current.permissions[key] === true).sort();
