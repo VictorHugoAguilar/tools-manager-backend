@@ -151,6 +151,11 @@ test("admin profile edit rejects an email already used by another profile", asyn
             get: async () => ({
                 val: () => ({ "user-123": savedProfile, "user-456": secondProfile })
             }),
+            orderByChild: () => ({ equalTo: (email) => ({ limitToFirst: () => ({ get: async () => ({
+                forEach: (callback) => {
+                    if (email === secondProfile.email) callback({ key: "user-456", val: () => secondProfile });
+                }
+            }) }) }) }),
             child: () => profileRef
         };
         throw new Error(`Unexpected database path: ${path}`);

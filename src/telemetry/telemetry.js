@@ -8,6 +8,7 @@ const { setDatabaseRecorder } = require("./databaseInstrumentation");
 const { instrumentFirestore, setFirestoreRecorder } = require("./firestoreInstrumentation");
 const { BaselineStats } = require("./baselineStats");
 const { Heartbeat } = require("./heartbeat");
+const { MemoryMonitor } = require("./memoryMonitor");
 const { isTaskOperation } = require("./taskOperations");
 const { isWorkshopOperation } = require("./workshopOperations");
 
@@ -175,6 +176,7 @@ class TelemetryManager {
             ? process.env.NODE_ENV : "development");
         this.instanceId = options.instanceId || randomUUID();
         this.service = options.service || "backend";
+        this.memory = options.memoryMonitor === false ? null : (options.memoryMonitor || MemoryMonitor.fromEnv({ service: this.service }));
         this.queue = new TelemetryQueue(options.capacity ||
             positiveInteger(process.env.TELEMETRY_QUEUE_MAX_ITEMS, 5000, 100000), options.sampleRates || {
                 DEBUG: process.env.TELEMETRY_SAMPLE_DEBUG,
@@ -221,6 +223,7 @@ class TelemetryManager {
     }
 
     start() {
+        this.memory?.start();
         if (!this.enabled || this.timer) return;
         this.heartbeat.start();
         if (this.databaseMetrics || this.baseline.enabled) {
@@ -247,6 +250,7 @@ class TelemetryManager {
     }
 
     stop() {
+        this.memory?.stop();
         if (this.timer) clearInterval(this.timer);
         this.timer = null;
         setDatabaseRecorder(null);

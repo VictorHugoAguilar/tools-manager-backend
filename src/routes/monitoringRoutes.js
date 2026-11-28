@@ -95,6 +95,13 @@ function createMonitoringRouter(options = {}) {
         const toMb = (bytes) => Math.round((bytes / 1048576) * 10) / 10;
         return { rssMb: toMb(usage.rss), heapUsedMb: toMb(usage.heapUsed), uptimeSeconds: Math.round(process.uptime()) };
     };
+    // Lectura local de la instancia: no consulta Firebase ni escribe auditoría de acceso a datos.
+    router.get("/memory", (req, res) => {
+        const memory = manager.memory?.snapshot();
+        if (!memory) return res.status(503).json({ message: "El diagnóstico de memoria no está disponible." });
+        res.set("Cache-Control", "no-store");
+        return res.json({ generatedAt: new Date().toISOString(), instanceId: manager.instanceId, memory });
+    });
     router.get("/baseline", async (req, res, next) => {
         if (!manager.enabled) return res.status(503).json({ message: "La telemetría no está habilitada." });
         try {
@@ -103,7 +110,7 @@ function createMonitoringRouter(options = {}) {
                 actorId: req.authUser.id, occurredAt: Timestamp.now()
             });
             res.set("Cache-Control", "no-store");
-            return res.json({ generatedAt: new Date().toISOString(), instanceId: manager.instanceId, ...manager.baseline.snapshot(), cache: cacheSummary(), process: processMemory() });
+            return res.json({ generatedAt: new Date().toISOString(), instanceId: manager.instanceId, ...manager.baseline.snapshot(), cache: cacheSummary(), process: processMemory(), memory: manager.memory?.snapshot() ?? null });
         } catch (error) {
             return next(error);
         }

@@ -33,7 +33,16 @@ const MAX_ATTEMPTS = 10;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_PASSWORD_RESET_ATTEMPTS = 5;
 const PASSWORD_RESET_WINDOW_MS = 60 * 60 * 1000;
+const MAX_RATE_LIMIT_KEYS = 10000;
 let dummyPasswordHash;
+
+// Elimina las IP sin intentos vigentes y acota el mapa para que no crezca indefinidamente.
+function pruneAttempts(map, windowMs, now) {
+    for (const [key, attempts] of map) {
+        if (!attempts.length || now - attempts.at(-1) >= windowMs) map.delete(key);
+    }
+    while (map.size >= MAX_RATE_LIMIT_KEYS) map.delete(map.keys().next().value);
+}
 
 function createHttpError(message, statusCode) {
     return Object.assign(new Error(message), { statusCode });
@@ -109,8 +118,8 @@ function getPublicUser(user) {
 function checkRateLimit(req, res, next) {
     const key = req.socket.remoteAddress || "unknown";
     const now = Date.now();
+    if (failedAttempts.size >= MAX_RATE_LIMIT_KEYS / 2) pruneAttempts(failedAttempts, RATE_WINDOW_MS, now);
     const attempts = (failedAttempts.get(key) || []).filter((timestamp) => now - timestamp < RATE_WINDOW_MS);
-    failedAttempts.set(key, attempts);
     if (attempts.length >= MAX_ATTEMPTS) {
         res.set("Retry-After", String(Math.ceil((RATE_WINDOW_MS - (now - attempts[0])) / 1000)));
         return res.status(429).json({ message: "Demasiados intentos. Espera antes de volver a intentarlo." });
@@ -135,6 +144,9 @@ function checkPasswordResetRateLimit(req, res, next) {
         return res.status(429).json({
             message: "Se han solicitado demasiados cambios de contraseña. Espera antes de volver a intentarlo."
         });
+    }
+    if (passwordResetAttempts.size >= MAX_RATE_LIMIT_KEYS / 2) {
+        pruneAttempts(passwordResetAttempts, PASSWORD_RESET_WINDOW_MS, now);
     }
     attempts.push(now);
     passwordResetAttempts.set(key, attempts);
@@ -291,5 +303,6 @@ module.exports = {
     issueSession,
     validateCredentials,
     validateNewPassword,
-    validateProfileInput
+    validateProfileInput,
+    rateLimitState: { failedAttempts, passwordResetAttempts, MAX_RATE_LIMIT_KEYS }
 };

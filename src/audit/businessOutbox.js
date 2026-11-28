@@ -3,6 +3,22 @@ const { getAdminDatabase } = require("../config/firebaseAdmin");
 const { workshopDetails, auditEnvironment } = require("./workshopDetails");
 
 const MAX_ROOT_BYTES = 8 * 1024 * 1024;
+const MAX_QUEUED_ROOT_TRANSACTIONS = 100;
+
+// Cada transacción de raíz mantiene toda la base en memoria: se ejecutan de una en una
+// para que no coexistan varias copias ni se reintenten por conflictos entre ellas.
+let rootQueueTail = Promise.resolve();
+let rootQueueLength = 0;
+
+function runExclusiveRootTransaction(task) {
+    if (rootQueueLength >= MAX_QUEUED_ROOT_TRANSACTIONS) {
+        throw Object.assign(new Error("Demasiadas operaciones auditadas en espera. Inténtalo de nuevo."), { statusCode: 503 });
+    }
+    rootQueueLength += 1;
+    const run = rootQueueTail.then(task);
+    rootQueueTail = run.then(() => undefined, () => undefined).finally(() => { rootQueueLength -= 1; });
+    return run;
+}
 const TOOL_ACTIONS = new Set([
     "tool.created", "tool.updated", "tool.state.updated", "tool.image.updated", "tool.deleted"
 ]);
@@ -109,7 +125,7 @@ async function transactEntity({ id, actorId, action, change, database, collectio
     };
     let resultValue;
     let transactionError;
-    const transaction = await database.ref().transaction((current) => {
+    const transaction = await runExclusiveRootTransaction(() => database.ref().transaction((current) => {
         resultValue = undefined;
         transactionError = undefined;
         if (current === null && !allowEmptyRoot) return null;
@@ -148,7 +164,7 @@ async function transactEntity({ id, actorId, action, change, database, collectio
             return;
         }
         return root;
-    }, undefined, false);
+    }, undefined, false));
     if (transactionError) throw transactionError;
     if (!transaction.committed && resultValue !== undefined) {
         throw Object.assign(new Error("No se pudo confirmar la operación auditada."), { statusCode: 503 });
@@ -386,6 +402,7 @@ function transactAdminUser({ id, actorId, action, change, database = getAdminDat
 }
 
 module.exports = {
+    runExclusiveRootTransaction, MAX_QUEUED_ROOT_TRANSACTIONS,
     isToolAuditEnabled, isRoleAuditEnabled, isUserAuditEnabled, isSelfUserAuditEnabled, isRecoveryAuditEnabled,
     isRegistrationAuditEnabled, isWorkshopStorageAuditEnabled, isStorageBoxAuditEnabled, isRepairAuditEnabled,
     isCatalogAuditEnabled, isTaskBoardCatalogAuditEnabled, isTaskBoardTaskAuditEnabled,

@@ -2,6 +2,8 @@ const DEFAULT_MAX_ENTRIES = 500;
 const MIN_TTL_MS = 1000;
 const MAX_TTL_MS = 10 * 60 * 1000;
 const MAX_ENTRIES_LIMIT = 10000;
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_BYTES_LIMIT = 256 * 1024 * 1024;
 
 // Valores conservadores: unos segundos de retraso máximo en datos que cambian poco.
 const DEFAULT_TTL_MS = Object.freeze({
@@ -33,6 +35,7 @@ function loadCacheConfig(env = process.env) {
     return Object.freeze({
         enabled: String(env.CACHE_ENABLED ?? "true").trim().toLowerCase() !== "false",
         maxEntries: parseInteger(env.CACHE_MAX_ENTRIES, { min: 1, max: MAX_ENTRIES_LIMIT, fallback: DEFAULT_MAX_ENTRIES }),
+        maxBytes: parseInteger(env.CACHE_MAX_BYTES, { min: 1024, max: MAX_BYTES_LIMIT, fallback: DEFAULT_MAX_BYTES }),
         ttlMs: Object.freeze(ttlMs)
     });
 }

@@ -58,3 +58,28 @@ test("baseline requires permission, is audited first and exposes counters, cache
         await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     }
 });
+
+test("memory endpoint requires permission, reads only local diagnostics and never audits or queries Firebase", async () => {
+    const database = { collection() { throw new Error("No debe consultar Firebase."); } };
+    const manager = { enabled: false, instanceId: "instance-1", memory: { snapshot: () => ({ samples: 2, current: { heapUsedMb: 10 } }) } };
+    const app = express();
+    app.use("/api/monitoring", createMonitoringRouter({ manager, getDatabase: () => database }));
+    const server = app.listen(0);
+    await new Promise((resolve) => server.once("listening", resolve));
+    const url = `http://127.0.0.1:${server.address().port}/api/monitoring/memory`;
+    const options = (token) => ({ headers: { cookie: `tm_session=${token}` } });
+    try {
+        assert.equal((await fetch(url)).status, 401);
+        assert.equal((await fetch(url, options("denied"))).status, 403);
+        const response = await fetch(url, options("allowed"));
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        const payload = await response.json();
+        assert.equal(payload.memory.samples, 2);
+        assert.equal(payload.instanceId, "instance-1");
+        manager.memory = null;
+        assert.equal((await fetch(url, options("allowed"))).status, 503);
+    } finally {
+        await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
+});

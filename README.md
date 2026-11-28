@@ -1,5 +1,36 @@
 # Tool Management Backend
 
+## Novedades de la versión 1.1.0 (28-11-2026)
+
+### Memoria y rendimiento
+- Las transacciones de auditoría sobre la raíz de Realtime Database se ejecutan de una en una, con un máximo de 100 en espera (503 si se supera), para evitar varias copias de la base en memoria y reintentos por conflicto. Era la causa probable del error `JavaScript heap out of memory`.
+- La caché limita ahora los bytes (`CACHE_MAX_BYTES`, 32 MB por defecto, y 2 MB por entrada), además del número de entradas y el TTL.
+- Los limitadores de inicio de sesión y de recuperación de contraseña podan las IP caducadas y tienen un tope de 10 000 claves.
+- El servidor de colaboración libera `actorByRoom` al descargar un documento.
+- El inicio de sesión busca la cuenta con una consulta indexada por correo en lugar de leer todo `authUsers`, con reserva para perfiles antiguos y `AUTH_EMAIL_INDEX_STRICT=true` para desactivarla. Requiere `.indexOn: ["email"]` bajo `authUsers`.
+
+### Diagnóstico de memoria
+- Nuevo `MemoryMonitor`: `process.memoryUsage()`, heap usado y disponible, RSS, tendencia, histórico de 120 muestras y avisos por consola al 70 % y al 85 % del límite del heap.
+- Nuevo endpoint `GET /api/monitoring/memory`, sin consultas a Firebase ni auditoría, con el permiso `monitoring:app`.
+- Nueva tarjeta «Memoria del proceso» en la página de monitorización, con barra por umbrales, gráfica de tendencia y actualización automática.
+- Recomendación de fijar `NODE_OPTIONS=--max-old-space-size` en Render (sección «Diagnóstico y control de memoria»).
+
+### Trazabilidad y auditoría
+- Lista de tareas: auditoría transaccional al duplicar y eliminar tareas y al gestionar adjuntos; comentarios, subtareas, adjuntos y recordatorios nuevos enlazados con su tarea.
+- Tablero de tareas: eventos nuevos de comentarios y adjuntos con `taskId`, historial individual combinado y consulta de tareas eliminadas por identificador.
+- Descripciones en español para todas las rutas y acciones auditadas de ambas páginas.
+- Índice de Firestore `taskId`, `action`, `occurredAt`; actualiza todos los publicadores de outbox antes de desplegarlo.
+- Trazabilidad ampliada en la gestión de usuarios y en el inventario del taller, con conciliación segura de imágenes.
+
+### Permisos y cache
+- Perfiles de permisos: activar, desactivar, eliminar, duplicar y modificar, con avisos de interfaz homogéneos.
+- Migración de permisos con comprobación de que sigue existiendo un administrador activo con todos los permisos.
+- Revisión de la caché de los servicios (herramientas, taller y catálogos); la monitorización no usa caché.
+
+### Pruebas
+- Nuevas pruebas de memoria, caché, colas de transacciones, limitadores, WebSocket, endpoint de memoria y búsqueda por correo. Backend: 598 pruebas superadas (1 omitida); frontend: 131.
+- No se han probado los emuladores de Firebase ni los datos reales.
+
 Backend API para gestionar herramientas con Firebase Realtime Database y estas propiedades:
 
 - `id`
@@ -1375,3 +1406,18 @@ La API está protegida por sesión, `app:access` y CSRF en escrituras:
 `GET /api/exams/exams/:id`, `PUT /api/exams/exams/:id/answer` y
 `POST /api/exams/exams/:id/finish`. La carga administrativa se realiza con
 `POST /api/exams/import` (multipart `file`) o `POST /api/exams/import-initial`.
+
+### Búsqueda de cuentas por correo
+
+El inicio de sesión busca el perfil con una consulta `orderByChild("email").equalTo(...)` limitada a un resultado, en lugar de leer todo `authUsers`. Para que Firebase la resuelva con índice, añade `.indexOn: ["email"]` bajo `authUsers` en las reglas de Realtime Database, conservando las reglas existentes. Sin el índice la consulta funciona, pero Firebase avisa y la resuelve sin índice.
+
+Los correos nuevos se guardan en minúsculas. Si no se encuentra coincidencia, se hace un recorrido completo de reserva para perfiles antiguos con otro formato; las solicitudes simultáneas comparten un único recorrido. Cuando todos los perfiles estén normalizados, define `AUTH_EMAIL_INDEX_STRICT=true` para desactivar la reserva, de modo que un correo desconocido no lea toda la colección.
+
+## Diagnóstico y control de memoria
+
+- Las transacciones de auditoría sobre la raíz de RTDB se ejecutan de una en una (máximo 100 en espera; después responden 503), de modo que solo hay una copia de la base en memoria.
+- La caché limita entradas (`CACHE_MAX_ENTRIES`), bytes totales (`CACHE_MAX_BYTES`, 32 MB por defecto) y 2 MB por entrada, además del TTL. Las entradas mayores no se guardan.
+- `MemoryMonitor` muestrea `process.memoryUsage()` y las estadísticas del heap de V8 cada `MEMORY_MONITOR_INTERVAL_MS` (30 s) y conserva 120 muestras. Avisa en consola al superar `MEMORY_WARN_RATIO` (0.7) o `MEMORY_CRITICAL_RATIO` (0.85) del límite del heap, o ante un crecimiento sostenido. No escribe en la base de datos.
+- `GET /api/monitoring/memory` devuelve el estado actual, la tendencia y las últimas muestras de la instancia que responde. Requiere `monitoring:app`, no consulta Firebase ni escribe auditoría y se refresca desde la página de monitorización con la actualización automática.
+- Render y Node: Node fija el límite del heap según la memoria disponible, pero dentro de un contenedor puede quedar por encima de lo que el plan permite y el proceso muere por falta de memoria del sistema sin aviso. Fija `NODE_OPTIONS=--max-old-space-size=<MB>` en torno al 75 % de la memoria del plan (p. ej. 384 para 512 MB, 768 para 1 GB). Es un margen de seguridad, no sustituye a corregir fugas; los avisos del monitor se calculan sobre ese límite.
+- Si el problema persiste, arranca con `node --heapsnapshot-near-heap-limit=1 src/server.js` y compara el volcado.

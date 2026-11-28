@@ -246,6 +246,9 @@ async function startDrawingCollaborationServer() {
                 throw error;
             }
         },
+        async afterUnloadDocument({ documentName }) {
+            actorByRoom.delete(documentName);
+        },
         async onDestroy() {
             telemetry.stop();
         }

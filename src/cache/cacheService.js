@@ -1,5 +1,17 @@
 const DEFAULT_MAX_ENTRIES = 500;
 const DEFAULT_MAX_CONCURRENT_LOADS = 500;
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+
+// Estimación barata del tamaño: longitud del JSON (UTF-16 ocupa como mucho 2 bytes por carácter).
+function estimateBytes(value) {
+    if (value === undefined) return 0;
+    try {
+        return (JSON.stringify(value)?.length ?? 0) * 2;
+    } catch {
+        return Infinity;
+    }
+}
 
 function assertKey(key) {
     if (typeof key !== "string" || key.length === 0) {
@@ -20,13 +32,20 @@ function isolate(value) {
 
 class CacheService {
     constructor({ enabled = true, maxEntries = DEFAULT_MAX_ENTRIES,
-        maxConcurrentLoads = DEFAULT_MAX_CONCURRENT_LOADS, now = () => Date.now() } = {}) {
+        maxConcurrentLoads = DEFAULT_MAX_CONCURRENT_LOADS, maxBytes = DEFAULT_MAX_BYTES,
+        maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES, now = () => Date.now() } = {}) {
         if (!Number.isInteger(maxEntries) || maxEntries < 1) {
             throw new RangeError("maxEntries debe ser un entero positivo.");
         }
         if (!Number.isInteger(maxConcurrentLoads) || maxConcurrentLoads < 1) {
             throw new RangeError("maxConcurrentLoads debe ser un entero positivo.");
         }
+        if (!Number.isInteger(maxBytes) || maxBytes < 1 || !Number.isInteger(maxEntryBytes) || maxEntryBytes < 1) {
+            throw new RangeError("maxBytes y maxEntryBytes deben ser enteros positivos.");
+        }
+        this.maxBytes = maxBytes;
+        this.maxEntryBytes = Math.min(maxEntryBytes, maxBytes);
+        this.bytes = 0;
         this.enabled = Boolean(enabled);
         this.maxEntries = maxEntries;
         this.maxConcurrentLoads = maxConcurrentLoads;
@@ -34,7 +53,14 @@ class CacheService {
         this.now = now;
         this.entries = new Map(); // el orden de inserción actúa como LRU: el primero es el menos usado
         this.loads = new Map(); // clave -> carga en curso; invalidar la elimina para que su resultado no se guarde
-        this.counters = { hits: 0, misses: 0, loads: 0, errors: 0, expirations: 0, invalidations: 0, evictions: 0, overloads: 0 };
+        this.counters = { hits: 0, misses: 0, loads: 0, errors: 0, expirations: 0, invalidations: 0, evictions: 0, overloads: 0, oversized: 0 };
+    }
+
+    remove(key) {
+        const entry = this.entries.get(key);
+        if (!entry) return false;
+        this.bytes -= entry.bytes;
+        return this.entries.delete(key);
     }
 
     get(key) {
@@ -46,7 +72,7 @@ class CacheService {
             return undefined;
         }
         if (entry.expiresAt <= this.now()) {
-            this.entries.delete(key);
+            this.remove(key);
             this.counters.expirations += 1;
             this.counters.misses += 1;
             return undefined;
@@ -65,21 +91,26 @@ class CacheService {
     }
 
     store(key, value, ttlMs) {
-        this.entries.delete(key);
-        this.purgeExpired();
-        while (this.entries.size >= this.maxEntries) {
-            this.entries.delete(this.entries.keys().next().value);
+        this.remove(key);
+        const bytes = estimateBytes(value);
+        if (bytes > this.maxEntryBytes) {
+            this.counters.oversized += 1;
+            return;
+        }
+        if (this.entries.size >= this.maxEntries || this.bytes + bytes > this.maxBytes) this.purgeExpired();
+        while (this.entries.size >= this.maxEntries || (this.entries.size && this.bytes + bytes > this.maxBytes)) {
+            this.remove(this.entries.keys().next().value);
             this.counters.evictions += 1;
         }
-        this.entries.set(key, { value: isolate(value), expiresAt: this.now() + ttlMs });
+        this.entries.set(key, { value: isolate(value), expiresAt: this.now() + ttlMs, bytes });
+        this.bytes += bytes;
     }
 
     purgeExpired() {
-        if (this.entries.size < this.maxEntries) return;
         const now = this.now();
         for (const [key, entry] of this.entries) {
             if (entry.expiresAt <= now) {
-                this.entries.delete(key);
+                this.remove(key);
                 this.counters.expirations += 1;
             }
         }
@@ -125,7 +156,7 @@ class CacheService {
 
     invalidate(key) {
         assertKey(key);
-        const removed = this.entries.delete(key);
+        const removed = this.remove(key);
         const pending = this.loads.delete(key);
         if (removed || pending) this.counters.invalidations += 1;
         return removed || pending;
@@ -136,7 +167,7 @@ class CacheService {
         let count = 0;
         for (const key of [...this.entries.keys()]) {
             if (key.startsWith(prefix)) {
-                this.entries.delete(key);
+                this.remove(key);
                 count += 1;
             }
         }
@@ -154,13 +185,15 @@ class CacheService {
         const count = this.entries.size + this.loads.size;
         this.entries.clear();
         this.loads.clear();
+        this.bytes = 0;
         this.counters.invalidations += count;
     }
 
     stats() {
         return { enabled: this.enabled, size: this.entries.size, maxEntries: this.maxEntries,
+            bytes: this.bytes, maxBytes: this.maxBytes, maxEntryBytes: this.maxEntryBytes,
             activeLoads: this.activeLoads, maxConcurrentLoads: this.maxConcurrentLoads, ...this.counters };
     }
 }
 
-module.exports = { CacheService, DEFAULT_MAX_ENTRIES };
+module.exports = { CacheService, DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BYTES, DEFAULT_MAX_ENTRY_BYTES };

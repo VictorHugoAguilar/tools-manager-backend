@@ -110,15 +110,36 @@ async function getPasswordHash(uid) {
     return snapshot.val() || null;
 }
 
+function accountFromEntry(uid, profile) {
+    return { ...normalizeProfile(uid, profile), passwordHash: profile.passwordHash || null };
+}
+
+let fullEmailScan = null;
+
+// Recorrido completo de reserva para perfiles antiguos con el correo sin normalizar.
+// Se comparte entre solicitudes simultáneas para que solo haya una copia de los perfiles en memoria.
+function scanAccountsByEmail(normalizedEmail) {
+    if (!fullEmailScan) {
+        fullEmailScan = getProfilesRef().get().then((snapshot) => {
+            const entries = Object.entries(snapshot.val() || {});
+            return (email) => entries.find(([, profile]) => profile?.email?.trim().toLowerCase() === email);
+        }).finally(() => { fullEmailScan = null; });
+    }
+    return fullEmailScan.then((find) => find(normalizedEmail));
+}
+
+// Los correos se guardan normalizados, así que basta una consulta indexada (.indexOn: ["email"]).
+// AUTH_EMAIL_INDEX_STRICT=true desactiva el recorrido de reserva una vez migrados los perfiles antiguos.
 async function getAccountByEmail(email) {
-    const snapshot = await getProfilesRef().get();
     const normalizedEmail = email.trim().toLowerCase();
-    const match = Object.entries(snapshot.val() || {}).find(([, profile]) =>
-        profile?.email?.trim().toLowerCase() === normalizedEmail
-    );
-    return match
-        ? { ...normalizeProfile(match[0], match[1]), passwordHash: match[1].passwordHash || null }
-        : null;
+    const snapshot = await getProfilesRef().orderByChild("email").equalTo(normalizedEmail).limitToFirst(1).get();
+    let match = null;
+    snapshot.forEach((child) => {
+        match = [child.key, child.val()];
+        return true;
+    });
+    if (!match && process.env.AUTH_EMAIL_INDEX_STRICT !== "true") match = await scanAccountsByEmail(normalizedEmail);
+    return match ? accountFromEntry(match[0], match[1]) : null;
 }
 
 async function getProfileWithPermissions(uid) {
